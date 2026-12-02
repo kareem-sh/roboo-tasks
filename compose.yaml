@@ -42,17 +42,16 @@ services:
       timeout: 5s
       retries: 12
   scheduler:
-    image: node:22-bookworm-slim
+    # Same image as the app (scripts/ is copied into it) instead of a host bind
+    # mount, which is unreliable on Coolify where the repo is not on the host path.
+    build: .
     restart: unless-stopped
     depends_on:
       app:
         condition: service_healthy
-    working_dir: /scheduler
-    volumes:
-      - ./scripts/scheduler.mjs:/scheduler/scheduler.mjs:ro
     environment:
       APP_INTERNAL_URL: http://app:3000
       CRON_SECRET: ${CRON_SECRET:?Set CRON_SECRET in .env}
-    command: [node, scheduler.mjs]
+    command: [node, scripts/scheduler.mjs]
 volumes:
   roboo_db:
