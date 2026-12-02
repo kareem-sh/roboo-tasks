@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-roboo}
+      POSTGRES_USER: ${POSTGRES_USER:-roboo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - roboo_db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Coolify variant: no host port (Coolify's proxy routes the domain to port 3000),
+    # and env passed explicitly instead of env_file because no .env ships in git.
+    expose:
+      - "3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-roboo}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-roboo}
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      ROBOO_DEMO: "false"
+      ROBOO_ADMIN_1_USERNAME: ${ROBOO_ADMIN_1_USERNAME}
+      ROBOO_ADMIN_1_NAME: ${ROBOO_ADMIN_1_NAME}
+      ROBOO_ADMIN_1_PASSWORD: ${ROBOO_ADMIN_1_PASSWORD}
+      ROBOO_ADMIN_2_USERNAME: ${ROBOO_ADMIN_2_USERNAME}
+      ROBOO_ADMIN_2_NAME: ${ROBOO_ADMIN_2_NAME}
+      ROBOO_ADMIN_2_PASSWORD: ${ROBOO_ADMIN_2_PASSWORD}
+      CRON_SECRET: ${CRON_SECRET:?Set CRON_SECRET}
+      BACKUP_SECRET: ${BACKUP_SECRET:?Set BACKUP_SECRET}
+      BACKUP_MAX_MB: ${BACKUP_MAX_MB:-100}
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3000/api/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  scheduler:
+    image: node:22-bookworm-slim
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    working_dir: /scheduler
+    volumes:
+      - ./scripts/scheduler.mjs:/scheduler/scheduler.mjs:ro
+    environment:
+      APP_INTERNAL_URL: http://app:3000
+      CRON_SECRET: ${CRON_SECRET:?Set CRON_SECRET in .env}
+    command: [node, scheduler.mjs]
+volumes:
+  roboo_db:

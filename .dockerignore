@@ -1,0 +1,10 @@
+node_modules
+.next
+.git
+.env
+.env.*
+*.tsbuildinfo
+*.log
+public/downloads
+public/images/roboo-team.png
+public/images/roboo-hero.png
