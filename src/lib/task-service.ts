@@ -1,15 +1,14 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { assignments, comments, projects, series, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
+import { assignments, comments, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
 import type { Actor, Db, Tx } from "./auth";
 import { loadTask, taskScope } from "./data";
 import { AppError, conflict, deny, notFound } from "./http";
-import { canDelete, canEdit, canProgress, dayDistance, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
+import { canDelete, canEdit, canProgress, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
 import { notify } from "./notices";
 
 export const capSeconds = 12 * 3600;
 export const taskHref = (id: string) => `task:${id}`;
-export const taskDataError = () => new AppError(422, "تحقق من النوع والمشروع والوسوم، واختر مسؤولين نشطين.", "Check task type, project and tags, and select active assignees.");
+export const taskDataError = () => new AppError(422, "تحقق من نوع المهمة والوسوم.", "Check the task type and tags.");
 export function nextDate(date: string, frequency: "daily" | "weekly" | "monthly", anchor: number) {
   if (frequency !== "monthly") return moveDay(date, frequency === "daily" ? 1 : 7);
   const month = new Date(`${date.slice(0, 7)}-01T12:00:00Z`);
@@ -21,48 +20,40 @@ export async function ensureActive(client: Db, ids: string[], allowed: string[] 
   const check = [...new Set(ids.filter(x => !allowed.includes(x)))];
   if (!check.length) return;
   const rows = await client.select({ id: users.id }).from(users).where(and(inArray(users.id, check), eq(users.active, true), isNull(users.deletedAt)));
-  if (rows.length !== check.length) throw taskDataError();
+  if (rows.length !== check.length) throw new AppError(422, "اختر أعضاء نشطين فقط.", "Select active team members only.");
 }
-export async function checkLinks(client: Db, draft: Pick<TaskDraft, "typeId" | "projectId" | "tagIds">) {
-  const [type, project, labels] = await Promise.all([
+export async function checkLinks(client: Db, draft: Pick<TaskDraft, "typeId" | "tagIds">) {
+  const [type, labels] = await Promise.all([
     client.select({ id: types.id }).from(types).where(eq(types.id, draft.typeId)),
-    draft.projectId ? client.select({ id: projects.id }).from(projects).where(eq(projects.id, draft.projectId)) : [],
     draft.tagIds.length ? client.select({ id: tags.id }).from(tags).where(inArray(tags.id, draft.tagIds)) : [],
   ]);
-  if (!type.length || (draft.projectId && !project.length) || labels.length !== draft.tagIds.length) throw taskDataError();
+  if (!type.length || labels.length !== draft.tagIds.length) throw taskDataError();
 }
-const taskFields = (d: TaskDraft) => ({ title: d.title, description: d.description, notes: d.notes, typeId: d.typeId, responsibility: d.responsibility,
-  status: d.status, priority: d.priority, startDate: d.startDate, dueDate: d.dueDate, progress: d.progress, projectId: d.projectId });
+const taskFields = (d: TaskDraft) => ({ title: d.title, typeId: d.typeId,
+  status: d.status, priority: d.priority, startDate: d.startDate, dueDate: d.dueDate, progress: d.progress });
+/** The members a task is shared with. An empty list keeps the task private to its owner. */
+export type Ownership = { assignees: string[] };
 async function recordAssignments(tx: Tx, taskId: string, ids: string[]) {
   await tx.delete(assignments).where(and(eq(assignments.taskId, taskId), notInArray(assignments.userId, ids)));
-  await tx.insert(assignments).values(ids.map((userId, position) => ({ taskId, userId, position }))).onConflictDoUpdate({ target: [assignments.taskId, assignments.userId], set: { position: sql`excluded.position` } });
+  if (ids.length) await tx.insert(assignments).values(ids.map((userId, position) => ({ taskId, userId, position }))).onConflictDoUpdate({ target: [assignments.taskId, assignments.userId], set: { position: sql`excluded.position` } });
 }
 async function recordTags(tx: Tx, taskId: string, ids: string[]) {
   await tx.delete(taskTags).where(eq(taskTags.taskId, taskId));
   if (ids.length) await tx.insert(taskTags).values(ids.map(tagId => ({ taskId, tagId })));
 }
-async function createSubtasks(tx: Tx, config: Settings, task: Pick<TaskDraft, "subtasks" | "assignees" | "title"> & { id: string; creatorId: string | null }, skip?: string) {
+async function createSubtasks(tx: Tx, config: Settings, task: { id: string; title: string; creatorId: string | null; assignees: string[]; subtasks: TaskDraft["subtasks"] }, skip?: string) {
   if (!task.subtasks.length) return;
   const rows = await tx.insert(subtasks).values(task.subtasks.map(s => ({ taskId: task.id, ...s }))).returning();
   for (const s of rows) if (s.assigneeId) await notify(tx, config, "subtask", [s.assigneeId], `${task.title} · ${s.title}`, taskHref(task.id), `subtask:${s.id}:${s.assigneeId}`, { skip, task: { ...task, subAssignees: [s.assigneeId] } });
 }
-async function createSeries(tx: Tx, config: Settings, draft: TaskDraft, creatorId: string | null) {
-  if (draft.recurrence === "none") return null;
-  if (!config.recurring) throw new AppError(422, "المهام المتكررة متوقفة في إعدادات النظام.", "Recurring tasks are disabled in system settings.");
-  const basis = draft.startDate ?? draft.dueDate; const anchor = Number(basis.slice(-2));
-  const [rule] = await tx.insert(series).values({ creatorId, frequency: draft.recurrence, nextDate: nextDate(basis, draft.recurrence, anchor), anchor,
-    duration: dayDistance(basis, draft.dueDate), hasStart: !!draft.startDate, draft: { ...draft, recurrence: "none", progress: 0, status: "new" },
-  }).returning();
-  return rule.id;
-}
-export async function insertTask(tx: Tx, config: Settings, draft: TaskDraft, creatorId: string | null, opts?: { seriesId: string; occurrence: string }) {
-  const seriesId = opts?.seriesId ?? await createSeries(tx, config, draft, creatorId);
-  const [task] = await tx.insert(tasks).values({ ...taskFields(draft), creatorId, seriesId, occurrence: opts?.occurrence ?? null }).returning();
-  const recipients = { ...task, assignees: draft.assignees };
-  await recordAssignments(tx, task.id, draft.assignees);
+/** Creates a task. It stays a personal draft (hidden from everyone else) until the owner assigns it to the team. */
+export async function insertTask(tx: Tx, config: Settings, draft: TaskDraft, creatorId: string | null, owner: Ownership = { assignees: [] }) {
+  const [task] = await tx.insert(tasks).values({ ...taskFields(draft), creatorId, publishedAt: owner.assignees.length ? new Date() : null }).returning();
+  const recipients = { ...task, assignees: owner.assignees };
+  await recordAssignments(tx, task.id, owner.assignees);
   await recordTags(tx, task.id, draft.tagIds);
-  await createSubtasks(tx, config, { ...recipients, subtasks: draft.subtasks }, opts ? undefined : creatorId ?? undefined);
-  await notify(tx, config, "assigned", draft.assignees, task.title, taskHref(task.id), `assigned:${task.id}`, { skip: opts ? undefined : creatorId ?? undefined, task: recipients });
+  await createSubtasks(tx, config, { ...recipients, subtasks: draft.subtasks }, creatorId ?? undefined);
+  if (owner.assignees.length) await notify(tx, config, "assigned", owner.assignees, task.title, taskHref(task.id), `assigned:${task.id}`, { skip: creatorId ?? undefined, task: recipients });
   return task;
 }
 async function revise(tx: Tx, id: string, revision: number, update: Partial<typeof tasks.$inferInsert>) {
@@ -72,28 +63,58 @@ async function revise(tx: Tx, id: string, revision: number, update: Partial<type
   return row;
 }
 function sameOrder(a: string[], b: string[]) { return a.length === b.length && a.every((x,i) => x === b[i]); }
-export async function saveTask(tx: Tx, actor: Actor, config: Settings, id: string | undefined, revision: number | undefined, draft: TaskDraft) {
+/**
+ * Saves a task. The owner can always edit the content of their own task;
+ * sharing it with the team (choosing assignees) is the publish step and needs the assignment permission.
+ */
+export async function saveTask(tx: Tx, actor: Actor, config: Settings, id: string | undefined, revision: number | undefined, draft: TaskDraft, owner?: Ownership) {
   const prev = id ? await loadTask(actor, config, id, tx) : null;
-  if (prev ? prev.archivedAt || !canEdit(actor, prev) : !permitted(actor, "create")) deny();
+  if (prev && !canEdit(actor, prev)) deny();
   if (prev && prev.revision !== revision) conflict();
-  const changed = !sameOrder(prev?.assignees ?? [], draft.assignees) || (prev && prev.responsibility !== draft.responsibility);
-  if (!permitted(actor, "assign") && ((prev ? changed : draft.assignees.some(x => x !== actor.id)) || draft.subtasks.some(x => x.assigneeId && x.assigneeId !== actor.id))) deny();
-  await ensureActive(tx, [...draft.assignees, ...draft.subtasks.flatMap(s => s.assigneeId ? [s.assigneeId] : [])], prev?.assignees);
+  await ensureActive(tx, [...(owner ? owner.assignees : []), ...draft.subtasks.flatMap(s => s.assigneeId ? [s.assigneeId] : [])], prev?.assignees);
   await checkLinks(tx, draft);
-  if (!prev) return insertTask(tx, config, draft, actor.id);
-  const seriesId = prev.seriesId ?? await createSeries(tx, config, draft, prev.creatorId);
-  const row = await revise(tx, prev.id, revision!, { ...taskFields(draft), seriesId });
+  if (!prev) return insertTask(tx, config, draft, actor.id, owner);
+  const changed = !!owner && !sameOrder(prev.assignees, owner.assignees);
+  // Reshuffling an already-shared task is an assignment action; choosing who gets a new draft is not.
+  if (changed && prev.publishedAt && !permitted(actor, "assign")) deny();
+  const publishing = !!owner && !prev.publishedAt && owner.assignees.length > 0;
+  const row = await revise(tx, prev.id, revision!, { ...taskFields(draft), ...(publishing ? { publishedAt: new Date() } : {}) });
   if (changed) {
-    await recordAssignments(tx, row.id, draft.assignees);
-    for (const userId of prev.assignees.filter(id => !draft.assignees.includes(id))) await stopTimers(tx, { taskId: row.id, userId });
+    await recordAssignments(tx, row.id, owner!.assignees);
+    for (const userId of prev.assignees.filter(id => !owner!.assignees.includes(id))) await stopTimers(tx, { taskId: row.id, userId });
   }
   await recordTags(tx, row.id, draft.tagIds);
-  const task = { ...row, assignees: draft.assignees };
+  const task = { ...row, assignees: owner ? owner.assignees : prev.assignees };
   await createSubtasks(tx, config, { ...task, subtasks: draft.subtasks }, actor.id);
-  if (changed) await notify(tx, config, "reassigned", [...prev.assignees, ...draft.assignees], row.title, taskHref(row.id), `reassigned:${row.id}:${row.revision}`, { skip: actor.id, task, allowDetached: true });
-  if (prev.dueDate !== row.dueDate) await notify(tx, config, "deadline", draft.assignees, row.title, taskHref(row.id), `deadline:${row.id}:${row.revision}`, { skip: actor.id, task });
+  if (publishing) await notify(tx, config, "assigned", owner!.assignees, row.title, taskHref(row.id), `assigned:${row.id}`, { skip: actor.id, task });
+  else if (changed) await notify(tx, config, "reassigned", [...prev.assignees, ...owner!.assignees], row.title, taskHref(row.id), `reassigned:${row.id}:${row.revision}`, { skip: actor.id, task, allowDetached: true });
+  if (prev.dueDate !== row.dueDate && task.assignees.length) await notify(tx, config, "deadline", task.assignees, row.title, taskHref(row.id), `deadline:${row.id}:${row.revision}`, { skip: actor.id, task });
   if (prev.status !== "completed" && row.status === "completed") await completion(tx, config, actor, { ...task, subAssignees: [...prev.subAssignees, ...draft.subtasks.flatMap(s => s.assigneeId ? [s.assigneeId] : [])] });
   return row;
+}
+/** Shares a personal draft with the chosen members so it shows up on their board. */
+export async function publishTask(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, owner: Ownership) {
+  const task = await loadTask(actor, config, id, tx);
+  if (task.deletedAt || !canEdit(actor, task)) deny();
+  if (task.creatorId !== actor.id && !permitted(actor, "assign")) deny();
+  if (task.publishedAt) throw new AppError(409, "هذه المهمة موزّعة بالفعل.", "This task is already shared with the team.");
+  if (!owner.assignees.length) throw new AppError(422, "اختر مسؤولاً واحداً على الأقل.", "Choose at least one assignee.");
+  await ensureActive(tx, owner.assignees);
+  const row = await revise(tx, id, revision, { publishedAt: new Date() });
+  await recordAssignments(tx, id, owner.assignees);
+  const detail = { ...row, assignees: owner.assignees };
+  await notify(tx, config, "assigned", owner.assignees, row.title, taskHref(id), `assigned:${id}`, { skip: actor.id, task: detail });
+  return row;
+}
+/** Stops sharing a task: it becomes personal again and disappears from every other board. */
+export async function unpublishTask(tx: Tx, actor: Actor, config: Settings, id: string, revision: number) {
+  const task = await loadTask(actor, config, id, tx);
+  if (!task.publishedAt) return;
+  if (!canEdit(actor, task) || (task.creatorId !== actor.id && !permitted(actor, "assign"))) deny();
+  await revise(tx, id, revision, { publishedAt: null });
+  await recordAssignments(tx, id, []);
+  await stopTimers(tx, { taskId: id });
+  await notify(tx, config, "reassigned", task.assignees, task.title, taskHref(id), `unshared:${id}`, { skip: actor.id, task: { ...task, assignees: [] }, allowDetached: true });
 }
 async function completion(tx: Tx, config: Settings, actor: Actor, task: { id: string; title: string; revision: number; creatorId: string | null; assignees: string[]; subAssignees?: string[] }) {
   await stopTimers(tx, { taskId: task.id });
@@ -104,11 +125,11 @@ async function completion(tx: Tx, config: Settings, actor: Actor, task: { id: st
 }
 export async function setProgress(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, status: Status, progress: number) {
   const task = await loadTask(actor, config, id, tx);
-  if (task.archivedAt || !canProgress(actor, task)) deny();
+  if (!canProgress(actor, task)) deny();
   const row = await revise(tx, id, revision, { status, progress });
   if (task.status !== "completed" && status === "completed") await completion(tx, config, actor, { ...row, assignees: task.assignees, subAssignees: task.subAssignees });
 }
-export async function taskLifecycle(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, operation: "trash" | "restore" | "purge" | "archive" | "unarchive", confirmed?: boolean) {
+export async function taskLifecycle(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, operation: "trash" | "restore" | "purge", confirmed?: boolean) {
   const task = await loadTask(actor, config, id, tx, operation === "restore" || operation === "purge");
   if (operation === "trash" || operation === "purge") {
     if (!confirmed) throw new AppError(422, "تأكيد الحذف مطلوب.", "Deletion confirmation is required.");
@@ -120,18 +141,14 @@ export async function taskLifecycle(tx: Tx, actor: Actor, config: Settings, id: 
       return;
     }
     await revise(tx, id, revision, { deletedAt: new Date() }); await stopTimers(tx, { taskId: id });
-  } else if (operation === "restore") {
+  } else {
     if (actor.role !== "admin" || !task.deletedAt) deny();
     await revise(tx, id, revision, { deletedAt: null });
-  } else {
-    if (!canEdit(actor, task) || (operation === "archive" && task.status !== "completed")) deny();
-    await revise(tx, id, revision, { archivedAt: operation === "archive" ? new Date() : null });
-    if (operation === "archive") await stopTimers(tx, { taskId: id });
   }
 }
 export async function togglePin(tx: Tx, actor: Actor, config: Settings, id: string) {
   const task = await loadTask(actor, config, id, tx);
-  if (task.archivedAt || (actor.role !== "admin" && !related(actor, task))) deny();
+  if (actor.role !== "admin" && !related(actor, task)) deny();
   const [updated] = await tx.select({ pins: users.pins }).from(users).where(eq(users.id, actor.id)).for("update");
   if (!updated) notFound();
   const pins = updated.pins.includes(id) ? updated.pins.filter(x => x !== id) : [id, ...updated.pins].slice(0, 500);
@@ -144,20 +161,18 @@ export async function saveOrder(tx: Tx, actorId: string, key: string, order: str
 export async function dropTask(tx: Tx, actor: Actor, config: Settings, payload: { id: string; revision: number; mode: "people" | "status"; from: string; to: string; beforeId: string | null }) {
   const { id, mode, from, to, revision, beforeId } = payload;
   const task = await loadTask(actor, config, id, tx);
-  if (task.archivedAt) deny();
   if (mode === "people" && to !== "all" && !task.assignees.includes(to)) {
-    if (!permitted(actor, "assign")) deny();
-    await ensureActive(tx, [to]);
-    const assignees = from === "all" || !task.assignees.includes(from) ? [...task.assignees, to] : task.assignees.map(x => x === from ? to : x);
-    if (assignees.length > 40) throw taskDataError();
-    const row = await revise(tx, id, revision, {});
-    await recordAssignments(tx, id, assignees);
-    for (const userId of task.assignees.filter(id => !assignees.includes(id))) await stopTimers(tx, { taskId: id, userId });
-    await notify(tx, config, "reassigned", [...task.assignees, ...assignees], task.title, taskHref(id), `reassigned:${id}:${row.revision}`, { skip: actor.id, task: { ...task, assignees }, allowDetached: true });
+    // Dragging a personal draft onto a member column is a publish action by its owner.
+    if (!task.publishedAt && canEdit(actor, task)) {
+      await ensureActive(tx, [to]);
+      await publishTask(tx, actor, config, id, revision, { assignees: [to] });
+      return;
+    }
+    deny();
   } else if (mode === "status" && to !== "all" && to !== task.status) {
     await setProgress(tx, actor, config, id, revision, to as Status, task.progress);
   }
-  const scope = and(taskScope(actor, config), isNull(tasks.deletedAt), isNull(tasks.archivedAt),
+  const scope = and(taskScope(actor, config), isNull(tasks.deletedAt), isNotNull(tasks.publishedAt),
     to === "all" ? undefined : mode === "people" ? sql`exists (select 1 from ${assignments} where ${assignments.taskId} = ${tasks.id} and ${assignments.userId} = ${to})` : eq(tasks.status, to as Status));
   const available = (await tx.select({ id: tasks.id }).from(tasks).where(scope).orderBy(desc(tasks.createdAt), desc(tasks.id))).map(x => x.id);
   if (!available.includes(id)) return;
@@ -171,7 +186,8 @@ export async function dropTask(tx: Tx, actor: Actor, config: Settings, payload: 
 }
 export async function addComment(tx: Tx, actor: Actor, config: Settings, taskId: string, text: string) {
   const task = await loadTask(actor, config, taskId, tx);
-  if (!permitted(actor, "comment") || task.archivedAt) deny();
+  // Whoever takes part in a task may discuss it; personal drafts stay with their creator.
+  if (!related(actor, task) && actor.role !== "admin") deny();
   const [row] = await tx.insert(comments).values({ taskId, authorId: actor.id, text }).returning();
   const usernames = [...new Set([...text.matchAll(/(?:^|[^\p{L}\p{N}_-])@([\p{L}\p{N}_-]{3,40})(?![\p{L}\p{N}_-])/gu)].map(m => m[1].toLowerCase()))];
   const mentioned = usernames.length ? (await tx.select({ id: users.id }).from(users).where(inArray(users.username, usernames))).map(u => u.id) : [];
@@ -182,11 +198,11 @@ export async function addComment(tx: Tx, actor: Actor, config: Settings, taskId:
 }
 export async function changeSubtask(tx: Tx, actor: Actor, config: Settings, payload: { taskId: string; id?: string; title: string; description: string; assigneeId: string | null }) {
   const task = await loadTask(actor, config, payload.taskId, tx);
-  if (!canEdit(actor, task) || task.archivedAt) deny();
+  if (!canEdit(actor, task)) deny();
   const [prev] = payload.id ? await tx.select().from(subtasks).where(and(eq(subtasks.id, payload.id), eq(subtasks.taskId, task.id))) : [];
   if (payload.id && !prev) notFound();
   if (payload.assigneeId) {
-    if (!permitted(actor, "assign") && payload.assigneeId !== actor.id && payload.assigneeId !== prev?.assigneeId) deny();
+    if (!task.publishedAt) throw new AppError(422, "وزّع المهمة على الفريق أولاً، ثم أضف مسؤولاً لمهمة فرعية.", "Share the task with the team before assigning a subtask.");
     await ensureActive(tx, [payload.assigneeId], prev?.assigneeId ? [prev.assigneeId] : []);
   }
   const values = { title: payload.title, description: payload.description, assigneeId: payload.assigneeId };
@@ -199,7 +215,8 @@ export async function subState(tx: Tx, actor: Actor, config: Settings, taskId: s
   const where = and(eq(subtasks.id, id), eq(subtasks.taskId, taskId));
   const [sub] = await tx.select().from(subtasks).where(where);
   if (!sub) notFound();
-  if (task.archivedAt || (!canEdit(actor, task) && (done === null || sub.assigneeId !== actor.id || !permitted(actor, "updateAssigned")))) deny();
+  // A subtask's own assignee may tick it off even when the parent task is not assigned to them.
+  if (!canEdit(actor, task) && (done === null || sub.assigneeId !== actor.id || !permitted(actor, "updateAssigned"))) deny();
   if (done === null) await tx.delete(subtasks).where(where); else await tx.update(subtasks).set({ done }).where(where);
 }
 export async function stopTimers(tx: Db, filter: { taskId?: string; userId?: string; stale?: boolean }) {
@@ -216,7 +233,9 @@ export async function timeAction(tx: Tx, actor: Actor, config: Settings, payload
     const result = await stopTimers(tx, { taskId, userId: actor.id });
     return { stopped: !!result.length };
   }
-  if (task.archivedAt || !permitted(actor, "time") || (actor.role !== "admin" && !related(actor, task))) deny();
+  if (!related(actor, task)) deny();
+  const allowed = actor.role === "admin" || (task.assignees.includes(actor.id) && actor.permissions?.time === true) || (task.creatorId === actor.id && !task.publishedAt);
+  if (!allowed) deny();
   if (mode === "start") {
     // Lock the user row to serialize timer starts across devices.
     await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.id)).for("update");
@@ -231,7 +250,7 @@ export async function timeAction(tx: Tx, actor: Actor, config: Settings, payload
     const where = and(eq(timeEntries.id, id), eq(timeEntries.taskId, taskId), isNull(timeEntries.startedAt), actor.role === "admin" ? undefined : eq(timeEntries.userId, actor.id));
     const [row] = mode === "remove" ? await tx.delete(timeEntries).where(where).returning() : entrySeconds ? await tx.update(timeEntries).set({ seconds: entrySeconds }).where(where).returning() : [];
     if (!row) notFound();
-  } else throw taskDataError();
+  } else throw new AppError(422, "تحقق من بيانات الوقت.", "Check the time data.");
   return { ok: true };
 }
 export async function subtasksFor(client: Db, taskId: string) { return client.select().from(subtasks).where(eq(subtasks.taskId, taskId)).orderBy(asc(subtasks.createdAt)); }

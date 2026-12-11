@@ -1,21 +1,23 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { Lang, Project, Task, TaskDraft, TeamEvent, Workspace } from "@/lib/model";
+import type { Lang, Task, TaskDraft, TeamEvent, Workspace } from "@/lib/model";
 
-export type Section = "dashboard" | "tasks" | "calendar" | "projects" | "archive" | "reports" | "team" | "templates" | "trash" | "settings" | "notifications";
-export type Filters = { query: string; who: string; status: string; type: string; priority: string; tag: string; project: string; start: string; due: string; flag: string };
-export const blankFilters: Filters = { query: "", who: "", status: "", type: "", priority: "", tag: "", project: "", start: "", due: "", flag: "" };
+export type Section = "dashboard" | "tasks" | "calendar" | "reports" | "team" | "trash" | "settings" | "notifications";
+export type Filters = { query: string; who: string; status: string; type: string; priority: string; tag: string; start: string; due: string; flag: string };
+export const blankFilters: Filters = { query: "", who: "", status: "", type: "", priority: "", tag: "", start: "", due: "", flag: "" };
 export type Translate = (ar: string, en: string) => string;
 export type Run = <T = Record<string, unknown>>(action: string, input?: unknown, message?: string | false) => Promise<T | null>;
-export type TaskEditorConfig = { task?: Task; draft?: Partial<TaskDraft>; cloned?: boolean; token: number };
+/** Who a task belongs to once it is shared with the team. */
+export type Ownership = { assignees: string[] };
+export type TaskFormValues = TaskDraft & { owner: Ownership };
+export type TaskEditorConfig = { task?: Task; draft?: Partial<TaskFormValues>; cloned?: boolean; token: number };
 export type EventEditorConfig = { event?: TeamEvent; date?: string; token: number };
-export type ProjectEditorConfig = { project?: Project; token: number };
 export type WorkspaceActions = {
   w: Workspace; lang: Lang; t: Translate; run: Run; refresh: () => Promise<void>; toast: (message: string, bad?: boolean) => void;
   go: (section: Section) => void; goTasks: (filters?: Partial<Filters>) => void;
-  openTask: (id: string) => void; newTask: (draft?: Partial<TaskDraft>, cloned?: boolean) => void; editTask: (task: Task) => void;
-  openEvent: (id: string) => void; editEvent: (event?: TeamEvent, date?: string) => void; editProject: (project?: Project) => void;
+  openTask: (id: string) => void; newTask: (draft?: Partial<TaskFormValues>, cloned?: boolean) => void; editTask: (task: Task) => void;
+  openEvent: (id: string) => void; editEvent: (event?: TeamEvent, date?: string) => void;
   openNotice: (href: string) => void; openProfile: (tab?: "profile" | "notifications") => void;
 };
 export const WorkspaceContext = createContext<WorkspaceActions | null>(null);
@@ -40,10 +42,7 @@ export async function uploadFiles(lang: Lang, scope: "task" | "comment" | "avata
 }
 export function matchText(value: string) { return value.normalize("NFKD").toLowerCase().replace(/\p{M}|ـ/gu, "").replace(/[إأآ]/g, "ا").trim(); }
 export function taskSearch(task: Task, query: string, w?: Workspace) {
-  const named = w ? [...w.tags.filter(x => task.tagIds.includes(x.id)), ...w.types.filter(x => x.id === task.typeId), ...w.projects.filter(x => x.id === task.projectId)].flatMap(x => [x.name, x.nameEn]) : [];
-  return matchText([task.title, task.description, task.notes, ...named].join(" ")).includes(matchText(query));
+  const named = w ? [...w.tags.filter(x => task.tagIds.includes(x.id)), ...w.types.filter(x => x.id === task.typeId)].flatMap(x => [x.name, x.nameEn]) : [];
+  return matchText([task.title, ...named].join(" ")).includes(matchText(query));
 }
-export function projectProgress(w: Workspace, id: string) {
-  const tasks = w.tasks.filter(task => task.projectId === id && !task.deletedAt);
-  return { total: tasks.length, done: tasks.filter(task => task.status === "completed").length, percent: tasks.length ? Math.round(tasks.reduce((sum, task) => sum + task.progress, 0) / tasks.length) : 0 };
-}
+export function isShared(task: Task) { return !!task.publishedAt; }

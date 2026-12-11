@@ -1,10 +1,10 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { events, notices, projects, series, sessions, settings, subscriptions, tags, templates, types, users, assets } from "@/db/schema";
+import { events, notices, sessions, settings, subscriptions, tags, types, users, assets } from "@/db/schema";
 import { hashPassword, type Actor, type Tx } from "./auth";
 import { AppError, deny, notFound } from "./http";
 import { memberPermissions, permitted, type Settings } from "./model";
 import { notify, safePushEndpoint } from "./notices";
-import { checkLinks, ensureActive, stopTimers } from "./task-service";
+import { ensureActive, stopTimers } from "./task-service";
 import * as v from "./validation";
 import type { z } from "zod";
 
@@ -14,7 +14,7 @@ export async function saveAccount(tx: Tx, actor: Actor, payload: z.infer<typeof 
   const { id, password, permissions, ...user } = payload;
   const values = { ...user, permissions: { ...memberPermissions, ...permissions } };
   if (!id) {
-    if (!password) throw new AppError(422, "أدخل كلمة مرور من 12 محرفاً على الأقل.", "Enter a password of at least 12 characters.");
+    if (!password) throw new AppError(422, "أدخل كلمة مرور من 8 محارف على الأقل.", "Enter a password of at least 8 characters.");
     const [row] = await tx.insert(users).values({ ...values, password: await hashPassword(password) }).returning({ id: users.id });
     return row;
   }
@@ -54,20 +54,8 @@ export async function saveTaxon(tx: Tx, actor: Actor, mode: "type" | "tag", payl
 }
 export async function removeTaxon(tx: Tx, actor: Actor, mode: "type" | "tag", id: string, confirmed: boolean) {
   adminOnly(actor); if (!confirmed) deny();
-  if (mode === "type") {
-    const [rule] = await tx.select({ id: series.id }).from(series).where(sql`${series.draft}->>'typeId' = ${id}`).limit(1);
-    if (rule) throw new AppError(409, "هذا النوع مستخدم في جدول تكرار.", "This type is used by a recurring schedule.");
-    await tx.delete(types).where(eq(types.id, id));
-  } else {
-    await tx.delete(tags).where(eq(tags.id, id));
-    await tx.update(templates).set({ tagIds: sql`${templates.tagIds} - ${id}::text` }).where(sql`${templates.tagIds} ? ${id}`);
-    await tx.update(series).set({ draft: sql`jsonb_set(${series.draft}, '{tagIds}', (${series.draft}->'tagIds') - ${id}::text)` }).where(sql`(${series.draft}->'tagIds') ? ${id}`);
-  }
-}
-export async function saveProject(tx: Tx, actor: Actor, payload: z.infer<typeof v.projectDraft>) {
-  if (!permitted(actor, "projects")) deny(); const { id, ...values } = payload;
-  const [row] = id ? await tx.update(projects).set(values).where(eq(projects.id, id)).returning({ id: projects.id }) : await tx.insert(projects).values({ ...values, creatorId: actor.id }).returning({ id: projects.id });
-  if (!row) notFound(); return row;
+  if (mode === "type") await tx.delete(types).where(eq(types.id, id));
+  else await tx.delete(tags).where(eq(tags.id, id));
 }
 export async function saveEvent(tx: Tx, actor: Actor, config: Settings, payload: z.infer<typeof v.eventDraft>) {
   if (!permitted(actor, "events")) deny(); const { id, ...values } = payload;
@@ -84,13 +72,6 @@ export async function removeEvent(tx: Tx, actor: Actor, id: string, confirmed: b
   const [row] = await tx.delete(events).where(and(eq(events.id, id), actor.role === "admin" ? undefined : eq(events.creatorId, actor.id))).returning({ id: events.id });
   if (!row) notFound();
   await tx.delete(notices).where(eq(notices.href, `event:${row.id}`));
-}
-export async function saveTemplate(tx: Tx, actor: Actor, payload: z.infer<typeof v.templateDraft>) {
-  adminOnly(actor); const { id, ...values } = payload;
-  await checkLinks(tx, { ...values, projectId: null });
-  await ensureActive(tx, payload.subtasks.flatMap(s => s.assigneeId ? [s.assigneeId] : []));
-  if (id) { const [row] = await tx.update(templates).set(values).where(eq(templates.id, id)).returning(); if (!row) notFound(); }
-  else await tx.insert(templates).values(values);
 }
 export async function setPush(tx: Tx, actor: Actor, data: z.infer<typeof v.pushDraft> | null) {
   if (data) {

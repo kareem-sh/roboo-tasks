@@ -56,21 +56,25 @@ try {
   assert.equal((await otherDevice.run('login',{username,password})).me.id,userId);
   console.log('Real credentials, multiple sessions, member restrictions, and core-account protection passed.');
 
-  const draft = { title:`QA collaboration ${id}`,description:'A disposable integration test',notes:'',typeId:initial.types[0].id,assignees:[userId],responsibility:'primary',status:'new',priority:'high',startDate:initial.today,dueDate:initial.today,progress:0,projectId:initial.projects[0]?.id??null,tagIds:initial.tags[0]?[initial.tags[0].id]:[],recurrence:'none',subtasks:[] };
-  await admin.run('saveTask',{draft:{...draft,assignees:[]}},422);
-  await admin.run('saveTask',{draft:{...draft,responsibility:'joint'}},422);
+  const draft = { title:`QA collaboration ${id}`,typeId:initial.types[0].id,status:'new',priority:'high',startDate:initial.today,dueDate:initial.today,progress:0,tagIds:initial.tags[0]?[initial.tags[0].id]:[],subtasks:[] };
+  // A task starts as a private draft: it is invisible to everyone else until it is shared.
   const {id: taskId, revision} = await admin.run('saveTask',{draft});
   const taskPath = `${api}?task=${taskId}`;
   const detail = async actor => (await actor.send(taskPath)).data;
+  assert.equal((await detail(admin)).task.publishedAt,null);
+  await user.run('login',{username,password});
+  await user.send(taskPath,{},404);
+  await admin.run('publish',{id:taskId,revision,assignees:[userId]});
+  const revisionAfterShare = (await detail(admin)).task.revision;
   let state = await user.get();
   assert(state.tasks.some(t=>t.id===taskId && t.assignees.includes(userId)));
   assert(state.notices.some(n=>n.kind==='assigned' && n.href===`task:${taskId}`));
-  await member.run('saveTask',{id:taskId,revision,draft:{...draft,title:'nope'}},403);
-  await user.run('progress',{id:taskId,revision,status:'in_progress',progress:57});
+  await member.run('saveTask',{id:taskId,revision:revisionAfterShare,draft:{...draft,title:'nope'}},403);
+  await user.run('progress',{id:taskId,revision:revisionAfterShare,status:'in_progress',progress:57});
   assert.equal((await detail(admin)).task.progress,57);
-  await admin.run('progress',{id:taskId,revision,status:'review',progress:57},409);
-  await admin.run('drop',{id:taskId,revision:revision+1,mode:'people',from:'all',to:initial.me.id,beforeId:initial.tasks[0].id});
-  assert((await detail(admin)).task.assignees.includes(initial.me.id));
+  await admin.run('progress',{id:taskId,revision:revisionAfterShare,status:'review',progress:57},409);
+  await admin.run('drop',{id:taskId,revision:revisionAfterShare,mode:'people',from:'all',to:userId,beforeId:null});
+  assert((await admin.get()).me.board[`people:${userId}`].includes(taskId));
   await admin.run('pin',{id:taskId});
   assert((await admin.get()).me.pins.includes(taskId));
   assert(!(await user.get()).me.pins.includes(taskId));
@@ -110,35 +114,36 @@ try {
   assert((await detail(admin)).task.seconds>=1620);
   console.log('Protected MIME-checked attachments, mentions, scoped visibility and multi-device time passed.');
 
-  const {id: eventId} = await admin.run('saveEvent',{title:`QA event ${id}`,date:initial.today,time:'12:30',location:'QA only',description:'',participants:[userId],typeId:null,projectId:null,color:'#5948e9'});
+  const {id: eventId} = await admin.run('saveEvent',{title:`QA event ${id}`,date:initial.today,time:'12:30',location:'QA only',description:'',participants:[userId],typeId:null,color:'#5948e9'});
   state=await user.get();assert(state.events.some(e=>e.id===eventId));assert(state.notices.some(n=>n.href===`event:${eventId}`));
-  const preview = await admin.run('importTasks',{dryRun:true,rows:[{title:`QA Excel ${id}`,type:initial.types[0].name,assignees:username,dueDate:initial.today},{title:'Invalid',type:'Unknown',dueDate:'broken'}]});
+  const preview = await admin.run('importTasks',{dryRun:true,rows:[{title:`QA Excel ${id}`,type:initial.types[0].name,dueDate:initial.today},{title:'Invalid',type:'Unknown',dueDate:'broken'}]});
   assert.equal(preview.valid,1);assert.equal(preview.issues.length,1);
-  assert.equal((await admin.run('importTasks',{dryRun:false,rows:[{title:`QA Excel ${id}`, type:initial.types[0].name, assignees:username,dueDate:initial.today}]})).imported,1);
+  assert.equal((await admin.run('importTasks',{dryRun:false,rows:[{title:`QA Excel ${id}`, type:initial.types[0].name, dueDate:initial.today}]})).imported,1);
+  assert((await admin.get()).tasks.some(t=>t.title===`QA Excel ${id}`&&!t.publishedAt));
   if (process.env.CRON_SECRET) {
     await anon.send('/api/cron',{method:'POST'},403);
-    const {id: recurringId}=await admin.run('saveTask',{draft:{...draft,title:`QA recurring ${id}`,recurrence:'daily',startDate:move(initial.today,-2),dueDate:move(initial.today,-2)}});
-    const cron=await anon.send('/api/cron',{method:'POST',headers:{authorization:`Bearer ${process.env.CRON_SECRET}`}});
-    assert(cron.data.recurring>=2);const seriesId=(await admin.send(`${api}?task=${recurringId}`)).data.task.seriesId;
-    assert.equal((await admin.get()).tasks.filter(t=>t.seriesId===seriesId).length,3);
-    assert((await user.get()).notices.some(n=>n.kind==='overdue'&&n.href===`task:${recurringId}`));
-    const again=await anon.send('/api/cron',{method:'POST',headers:{authorization:`Bearer ${process.env.CRON_SECRET}`}});assert.equal(again.data.recurring,0);
+    const overdue = {...draft,title:`QA overdue ${id}`,startDate:move(initial.today,-2),dueDate:move(initial.today,-2)};
+    const {id: overdueId, revision: overdueRevision}=await admin.run('saveTask',{draft:overdue});
+    await admin.run('publish',{id:overdueId,revision:overdueRevision,assignees:[userId]});
+    await anon.send('/api/cron',{method:'POST',headers:{authorization:`Bearer ${process.env.CRON_SECRET}`}});
+    assert((await user.get()).notices.some(n=>n.kind==='overdue'&&n.href===`task:${overdueId}`));
   }
   let current=(await detail(admin)).task;
   await admin.run('progress',{id:taskId,revision:current.revision,status:'completed',progress:76});
   assert((await member.get()).notices.some(n=>n.kind==='completed'&&n.href===`task:${taskId}`));
   current=(await detail(admin)).task;
-  await admin.run('lifecycle',{id:taskId,revision:current.revision,operation:'archive'});
-  assert((await detail(admin)).task.archivedAt);
+  await admin.run('unpublish',{id:taskId,revision:current.revision});
+  // Unsharing clears the team round: the task is a private draft of its creator again.
   current=(await detail(admin)).task;
-  await admin.run('lifecycle',{id:taskId,revision:current.revision,operation:'unarchive'});
+  assert.equal(current.publishedAt,null);assert.equal(current.assignees.length,0);
+  await admin.run('publish',{id:taskId,revision:current.revision,assignees:[userId]});
   current=(await detail(admin)).task;
   await admin.run('lifecycle',{id:taskId,revision:current.revision,operation:'trash',confirmed:true});
   await user.send(taskPath,{},404);
   current=(await detail(admin)).task;
   await admin.run('lifecycle',{id:taskId,revision:current.revision,operation:'restore'});
   assert.equal((await detail(admin)).task.deletedAt,null);
-  console.log('Events, spreadsheet row validation/import, recurring jobs, overdue notices, archive and Trash passed.');
+  console.log('Events, spreadsheet row validation/import, reminders, sharing round-trip and Trash passed.');
 
   const snapshot=await admin.send(backupPath);
   await restore(admin,JSON.stringify({...snapshot.data,signature:'0'.repeat(64)}),422);

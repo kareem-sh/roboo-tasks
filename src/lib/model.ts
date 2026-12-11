@@ -2,18 +2,13 @@ export type Lang = "ar" | "en";
 export type Theme = "light" | "dark";
 export const statuses = ["new", "in_progress", "review", "completed"] as const;
 export const priorities = ["low", "medium", "high", "urgent"] as const;
-export const recurrences = ["none", "daily", "weekly", "monthly"] as const;
 export type Status = typeof statuses[number];
 export type Priority = typeof priorities[number];
-export type Recurrence = typeof recurrences[number];
 export const statusLabels: Record<Status, [string, string]> = {
   new: ["جديدة", "New"], in_progress: ["قيد التنفيذ", "In progress"], review: ["بانتظار المراجعة", "In review"], completed: ["منجزة", "Completed"],
 };
 export const priorityLabels: Record<Priority, [string, string]> = {
   low: ["منخفضة", "Low"], medium: ["متوسطة", "Medium"], high: ["عالية", "High"], urgent: ["عاجلة", "Urgent"],
-};
-export const recurrenceLabels: Record<Recurrence, [string, string]> = {
-  none: ["لا يتكرر", "Does not repeat"], daily: ["يومياً", "Daily"], weekly: ["أسبوعياً", "Weekly"], monthly: ["شهرياً", "Monthly"],
 };
 export const permissionLabels = {
   view: ["مشاهدة المهام", "View tasks"], create: ["إضافة مهمة جديدة", "Create new tasks"], editOwn: ["تعديل المهمة إذا أنشأها العضو نفسه", "Edit tasks they created"],
@@ -23,6 +18,8 @@ export const permissionLabels = {
   projects: ["إدارة المشاريع", "Manage projects"], comment: ["التعليق وإضافة مرفقات", "Comment and attach files"], time: ["تحديد وتسجيل وقت تنفيذ المهمة", "Track and log task execution time"],
 } as const;
 export type Permission = keyof typeof permissionLabels;
+/** Permissions the team screen still offers. `projects` is kept in stored data but no longer drives anything. */
+export const assignablePermissions = (Object.keys(permissionLabels) as Permission[]).filter(key => key !== "projects");
 export type Permissions = Record<Permission, boolean>;
 export const memberPermissions: Permissions = {
   view: true, create: true, editOwn: true, editAny: false, updateAssigned: true, assign: false,
@@ -38,35 +35,33 @@ export type NoticeKind = keyof typeof noticeLabels;
 export type NoticePrefs = Partial<Record<NoticeKind, boolean>>;
 export type Prefs = { lang: Lang | null; theme: Theme | null; notices: NoticePrefs; reminderHours: number[] | null; push: boolean };
 export const defaultPrefs: Prefs = { lang: null, theme: null, notices: {}, reminderHours: null, push: false };
-export type Settings = { demoSeed?: boolean; orgName: string; logo: string | null; accent: string; lang: Lang; theme: Theme; timezone: string; visibility: "all" | "related"; retention: number; reminderHours: number[]; notices: NoticePrefs; recurring: boolean };
-export const defaultSettings: Settings = { orgName: "Roboo", logo: null, accent: "#5948e9", lang: "ar", theme: "light", timezone: "Asia/Amman", visibility: "all", retention: 30, reminderHours: [24, 2], notices: {}, recurring: true };
+export type Settings = { demoSeed?: boolean; orgName: string; logo: string | null; accent: string; lang: Lang; theme: Theme; timezone: string; visibility: "all" | "related"; retention: number; reminderHours: number[]; notices: NoticePrefs };
+export const defaultSettings: Settings = { orgName: "Roboo", logo: null, accent: "#5948e9", lang: "ar", theme: "light", timezone: "Asia/Amman", visibility: "all", retention: 30, reminderHours: [24, 2], notices: {} };
 export type Person = { id: string; name: string; username: string; title: string; avatar: string | null; role: "admin" | "member"; active: boolean; primary: boolean; permissions?: Permissions };
 export type Me = Person & { permissions: Permissions; prefs: Prefs; bio: string; pins: string[]; board: Record<string, string[]> };
 export type Taxon = { id: string; name: string; nameEn: string; color: string };
+/** Read-only project record, kept so older data and backups stay intact. */
 export type Project = { id: string; name: string; nameEn: string; description: string; color: string; creatorId: string | null; createdAt: string };
 export type SubDraft = { title: string; description: string; assigneeId: string | null };
 export type Subtask = SubDraft & { id: string; done: boolean };
 export type TaskDraft = {
-  title: string; description: string; notes: string; typeId: string; assignees: string[]; responsibility: "primary" | "joint";
-  status: Status; priority: Priority; startDate: string | null; dueDate: string; progress: number; projectId: string | null; tagIds: string[];
-  recurrence: Recurrence; subtasks: SubDraft[];
+  title: string; typeId: string;
+  status: Status; priority: Priority; startDate: string | null; dueDate: string; progress: number; tagIds: string[];
+  subtasks: SubDraft[];
 };
-export type Task = Omit<TaskDraft, "recurrence" | "subtasks"> & {
-  id: string; creatorId: string | null; archivedAt: string | null; deletedAt: string | null; createdAt: string; updatedAt: string; revision: number;
-  seriesId: string | null; subCount: number; subDone: number; commentCount: number; assetCount: number; seconds: number; assignmentDates?: Record<string, string>; subAssignees?: string[];
+export type Task = Omit<TaskDraft, "subtasks"> & {
+  id: string; assignees: string[]; creatorId: string | null; projectId: string | null; publishedAt: string | null; deletedAt: string | null; createdAt: string; updatedAt: string; revision: number;
+  subCount: number; subDone: number; commentCount: number; assetCount: number; seconds: number; assignmentDates?: Record<string, string>; subAssignees?: string[];
 };
 export type Asset = { id: string; name: string; mime: string; size: number; commentId: string | null; uploaderId: string | null };
 export type Comment = { id: string; authorId: string | null; text: string; createdAt: string };
 export type TimeEntry = { id: string; userId: string; seconds: number; startedAt: string | null; createdAt: string };
 export type TaskDetail = { task: Task; subtasks: Subtask[]; comments: Comment[]; assets: Asset[]; time: TimeEntry[] };
 export type TeamEvent = { id: string; title: string; date: string; time: string; location: string; description: string; participants: string[]; typeId: string | null; projectId: string | null; creatorId: string | null; color: string };
-export type TemplateDraft = { name: string; title: string; description: string; typeId: string; priority: Priority; tagIds: string[]; subtasks: SubDraft[] };
-export type Template = TemplateDraft & { id: string };
 export type Notice = { id: string; kind: NoticeKind; label: string; href: string; readAt: string | null; createdAt: string };
-export type Series = { id: string; title: string; frequency: Exclude<Recurrence, "none">; nextDate: string; enabled: boolean };
 export type Workspace = {
-  me: Me; people: Person[]; tasks: Task[]; types: Taxon[]; tags: Taxon[]; projects: Project[]; events: TeamEvent[]; notices: Notice[];
-  templates: Template[]; series: Series[]; settings: Settings; timeByPerson: { taskId: string; userId: string; seconds: number }[];
+  me: Me; people: Person[]; tasks: Task[]; types: Taxon[]; tags: Taxon[]; events: TeamEvent[]; notices: Notice[];
+  settings: Settings; timeByPerson: { taskId: string; userId: string; seconds: number }[];
   today: string; pushKey: string | null; demo: boolean;
 };
 export type Entry = { workspace: Workspace | null; initialized: boolean; demo: boolean; lang: Lang; issue?: boolean; brand?: Pick<Settings, "orgName" | "logo" | "accent"> };
@@ -86,8 +81,8 @@ export function canDelete(user: Person, task: Pick<Task, "creatorId">) {
 export function canProgress(user: Person, task: Pick<Task, "creatorId" | "assignees">) {
   return canEdit(user, task) || (task.assignees.includes(user.id) && permitted(user, "updateAssigned"));
 }
-export function isOverdue(task: Pick<Task, "status" | "dueDate" | "archivedAt" | "deletedAt">, today: string) {
-  return !task.archivedAt && !task.deletedAt && task.status !== "completed" && task.dueDate < today;
+export function isOverdue(task: Pick<Task, "status" | "publishedAt" | "deletedAt" | "dueDate">, today: string) {
+  return !!task.publishedAt && !task.deletedAt && task.status !== "completed" && task.dueDate < today;
 }
 export function getDay(date = new Date(), zone = "UTC") {
   const p = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
@@ -97,4 +92,5 @@ export function moveDay(day: string, amount: number) {
   const date = new Date(`${day}T12:00:00Z`); date.setUTCDate(date.getUTCDate() + amount); return date.toISOString().slice(0, 10);
 }
 export function dayDistance(a: string, b: string) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
-export function activeTasks(tasks: Task[]) { return tasks.filter(t => !t.archivedAt && !t.deletedAt); }
+/** Every task that is not in the trash, whether or not it was shared with the team yet. */
+export function activeTasks(tasks: Task[]) { return tasks.filter(t => !t.deletedAt); }

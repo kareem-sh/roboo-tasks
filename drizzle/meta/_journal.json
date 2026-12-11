@@ -8,6 +8,20 @@
       "when": 1795983037236,
       "tag": "0000_roboo_initial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0001_add_published",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797000100000,
+      "tag": "0002_drop_legacy_columns",
+      "breakpoints": true
     }
   ]
 }

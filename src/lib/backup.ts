@@ -2,12 +2,14 @@ import { createHmac } from "node:crypto";
 import { getTableColumns, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { assets, assignments, comments, events, loginAttempts, notices, projects, series, sessions, settings, subscriptions, subtasks, tags, tasks, taskTags, templates, timeEntries, types, users } from "@/db/schema";
+import { assets, assignments, comments, events, loginAttempts, notices, projects, sessions, settings, subscriptions, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
 import { fileType, maxFile } from "./file-service";
 import { AppError, safeEqual } from "./http";
 
-const tables = { settings, users, types, tags, projects, series, tasks, assignments, taskTags, subtasks, comments, assets, timeEntries, events, templates, notices };
-const keys = Object.keys(tables) as (keyof typeof tables)[];
+export const tables = { settings, users, types, tags, projects, tasks, assignments, taskTags, subtasks, comments, assets, timeEntries, events, notices };
+type TableName = keyof typeof tables;
+const keys = Object.keys(tables) as TableName[];
+const tasksTable = tables.tasks;
 const secret = () => {
   const key = process.env.BACKUP_SECRET;
   if (!key || key.length < 32) throw new AppError(503, "أضف مفتاح النسخ الاحتياطي الآمن إلى إعدادات الخادم.", "Configure a secure BACKUP_SECRET on the server.");
@@ -36,6 +38,18 @@ export async function exportBackup() {
     return output;
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
+const gone = new Set(["description", "notes", "responsibility", "seriesId", "occurrence", "archivedAt", "recurrence"]);
+function cleanTasks(rows: unknown[], assigned: Set<unknown>) {
+  return rows.map(original => {
+    if (!original || typeof original !== "object" || Array.isArray(original)) throw fail();
+    const source = original as Record<string, unknown>;
+    const row = Object.fromEntries(Object.entries(source).filter(([column]) => !gone.has(column)));
+    // Files from before personal drafts existed lack the column: keep every task that already had an
+    // assignee shared, and turn the rest into the private draft it effectively was. An explicit null stays a draft.
+    if (!("publishedAt" in row)) row.publishedAt = assigned.has(row.id) ? (typeof row.createdAt === "string" ? row.createdAt : new Date().toISOString()) : null;
+    return row;
+  });
+}
 export async function restoreBackup(contents: string) {
   const key = secret();
   let rows: Record<string, unknown[]>;
@@ -43,7 +57,11 @@ export async function restoreBackup(contents: string) {
     const envelope = JSON.parse(contents);
     if (envelope.format !== "roboo-backup" || envelope.version !== 1 || typeof envelope.payload !== "string" || typeof envelope.signature !== "string" || !safeEqual(mac(key, envelope.payload), envelope.signature)) throw fail();
     rows = JSON.parse(envelope.payload).rows;
-    if (!rows || keys.some(k => !Array.isArray(rows[k])) || rows.settings.length !== 1) throw fail();
+    if (!rows || !Array.isArray(rows.tasks) || !Array.isArray(rows.users) || !Array.isArray(rows.settings)) throw fail();
+    rows.tasks = cleanTasks(rows.tasks, new Set(Array.isArray(rows.assignments) ? rows.assignments.map(a => a && typeof a === "object" ? (a as Record<string, unknown>).taskId : undefined) : []));
+    rows.projects = Array.isArray(rows.projects) ? rows.projects : [];
+    for (const name of keys) if (!Array.isArray(rows[name])) rows[name] = [];
+    if (rows.settings.length !== 1) throw fail();
     const protectedAccounts = rows.users.filter(u => !!u && typeof u === "object" && "primary" in u && u.primary);
     if (protectedAccounts.length !== 2 || protectedAccounts.some(u => { const a = u as typeof users.$inferSelect; return a.role !== "admin" || !a.active || a.deletedAt || !/^scrypt2?\$[a-f\d]{40}\$[a-f\d]{128}$/.test(a.password); })) throw fail();
   } catch { throw fail(); }
@@ -83,7 +101,7 @@ export async function restoreBackup(contents: string) {
         const size = name === "assets" ? 5 : 250;
         for (let i=0; i<data.length; i+=size) await tx.insert(table).values(data.slice(i, i + size));
       }
-      const invalid = await tx.execute(sql`select 1 from ${tasks} t where (select count(*) from ${assignments} a where a.task_id = t.id) < case when t.responsibility = 'joint' then 2 else 1 end limit 1`);
+      const invalid = await tx.execute(sql`select 1 from ${tasksTable} t where t.published_at is not null and not exists (select 1 from ${assignments} a where a.task_id = t.id) limit 1`);
       if (invalid.rows.length) throw fail();
       return { ok: true, tasks: rows.tasks.length, accounts: rows.users.length };
     }, { isolationLevel: "serializable" });

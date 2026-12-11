@@ -9,7 +9,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Roboo — مساحة عمل الفريق",
-  description: "مساحة واحدة لإدارة المهام والمشاريع والتقويم لفريق Roboo.",
+  description: "مساحة واحدة لإدارة مهام الفريق وتقويمه لفريق Roboo.",
   icons: { icon: "/roboo-mark.svg" },
 };
 export default function RootLayout({ children }: { children: ReactNode }) {

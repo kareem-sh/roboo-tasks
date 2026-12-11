@@ -1,26 +1,33 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { assets, notices, series, templates, users } from "@/db/schema";
-import { adminOnly, profile, removeAccount, removeEvent, removeTaxon, saveAccount, saveEvent, saveProject, saveSettings, saveTaxon, saveTemplate, setPush } from "./admin-service";
+import { assets, notices, users } from "@/db/schema";
+import { adminOnly, profile, removeAccount, removeEvent, removeTaxon, saveAccount, saveEvent, saveSettings, saveTaxon, setPush } from "./admin-service";
 import { getSettings, type Actor } from "./auth";
 import { loadTask } from "./data";
 import { deny, notFound } from "./http";
 import { importTasks } from "./import-service";
 import { statuses } from "./model";
-import { addComment, changeSubtask, dropTask, saveOrder, saveTask, setProgress, subState, taskLifecycle, timeAction, togglePin } from "./task-service";
+import { addComment, changeSubtask, dropTask, publishTask, saveOrder, saveTask, setProgress, subState, taskLifecycle, timeAction, togglePin, unpublishTask } from "./task-service";
 import * as v from "./validation";
 
 const key = z.object({ id: v.id });
 const confirmed = key.extend({ confirmed: z.literal(true) });
-const columns = z.enum(["title", "type", "people", "status", "priority", "start", "due", "time", "progress", "project", "tags"]);
+const columns = z.enum(["title", "type", "people", "status", "priority", "start", "due", "time", "progress", "tags"]);
+const owner = v.ownership;
 export async function act(actor: Actor, action: string, input: unknown) {
   return db.transaction(async tx => {
     const config = await getSettings(tx);
     switch (action) {
-      case "saveTask": { const a = z.object({ id: v.id.optional(), revision: v.version.optional(), draft: v.taskDraft }).parse(input); const row = await saveTask(tx, actor, config, a.id, a.revision, a.draft); return { id: row.id, revision: row.revision }; }
+      case "saveTask": {
+        const a = z.object({ id: v.id.optional(), revision: v.version.optional(), draft: v.taskDraft, owner: owner.optional() }).parse(input);
+        const row = await saveTask(tx, actor, config, a.id, a.revision, a.draft, a.owner);
+        return { id: row.id, revision: row.revision, published: !!row.publishedAt };
+      }
+      case "publish": { const a = key.extend({ revision: v.version }).and(owner).parse(input); const row = await publishTask(tx, actor, config, a.id, a.revision, a); return { revision: row.revision }; }
+      case "unpublish": { const a = key.extend({ revision: v.version }).parse(input); await unpublishTask(tx, actor, config, a.id, a.revision); break; }
       case "progress": { const a = key.extend({ revision: v.version, status: z.enum(statuses), progress: z.number().int().min(0).max(100) }).parse(input); await setProgress(tx, actor, config, a.id, a.revision, a.status, a.progress); break; }
-      case "lifecycle": { const a = key.extend({ revision: v.version, operation: z.enum(["trash", "restore", "purge", "archive", "unarchive"]), confirmed: z.boolean().optional() }).parse(input); await taskLifecycle(tx, actor, config, a.id, a.revision, a.operation, a.confirmed); break; }
+      case "lifecycle": { const a = key.extend({ revision: v.version, operation: z.enum(["trash", "restore", "purge"]), confirmed: z.boolean().optional() }).parse(input); await taskLifecycle(tx, actor, config, a.id, a.revision, a.operation, a.confirmed); break; }
       case "follow": {
         const {id} = key.parse(input);
         await loadTask(actor, config, id, tx);
@@ -37,7 +44,7 @@ export async function act(actor: Actor, action: string, input: unknown) {
         const a = z.discriminatedUnion("mode", [z.object({ ...shape, mode: z.literal("people"), from: people, to: people }), z.object({ ...shape, mode: z.literal("status"), from: states, to: states })]).parse(input);
         await dropTask(tx, actor, config, a); break;
       }
-      case "tableOrder": { const a = z.array(columns).min(9).max(11).refine(o => new Set(o).size === o.length).parse(input); await saveOrder(tx, actor.id, "table", a); break; }
+      case "tableOrder": { const a = z.array(columns).min(10).max(10).refine(o => new Set(o).size === o.length).parse(input); await saveOrder(tx, actor.id, "table", a); break; }
       case "comment": { const a = z.object({ taskId: v.id, text: v.text(6000, 1) }).parse(input); const c = await addComment(tx, actor, config, a.taskId, a.text); return { id: c.id }; }
       case "saveSubtask": await changeSubtask(tx, actor, config, v.subAction.parse(input)); break;
       case "subtaskState": { const a = key.extend({ taskId: v.id, done: z.boolean().nullable(), confirmed: z.boolean().optional() }).parse(input); if (a.done === null && !a.confirmed) deny(); await subState(tx, actor, config, a.taskId, a.id, a.done); break; }
@@ -57,15 +64,8 @@ export async function act(actor: Actor, action: string, input: unknown) {
       case "settings": await saveSettings(tx, actor, v.settingsDraft.parse(input)); break;
       case "saveTaxon": { const a = z.object({ mode: z.enum(["type", "tag"]), draft: v.taxonDraft }).parse(input); await saveTaxon(tx, actor, a.mode, a.draft); break; }
       case "removeTaxon": { const a = confirmed.extend({ mode: z.enum(["type", "tag"]) }).parse(input); await removeTaxon(tx, actor, a.mode, a.id, a.confirmed); break; }
-      case "saveProject": return saveProject(tx, actor, v.projectDraft.parse(input));
       case "saveEvent": return saveEvent(tx, actor, config, v.eventDraft.parse(input));
       case "removeEvent": { const a = confirmed.parse(input); await removeEvent(tx, actor, a.id, a.confirmed); break; }
-      case "saveTemplate": await saveTemplate(tx, actor, v.templateDraft.parse(input)); break;
-      case "removeTemplate": { adminOnly(actor); await tx.delete(templates).where(eq(templates.id, confirmed.parse(input).id)); break; }
-      case "series": {
-        adminOnly(actor); const a = key.extend({ enabled: z.boolean() }).parse(input);
-        await tx.update(series).set({ enabled: a.enabled }).where(eq(series.id, a.id)); break;
-      }
       case "noticeRead": { const a = z.object({ id: v.id.optional() }).parse(input); await tx.update(notices).set({ readAt: new Date() }).where(and(eq(notices.userId, actor.id), a.id ? eq(notices.id, a.id) : isNull(notices.readAt))); break; }
       case "push": await setPush(tx, actor, v.pushDraft.nullable().parse(input)); break;
       case "importTasks": return importTasks(tx, actor, config, v.importDraft.parse(input));

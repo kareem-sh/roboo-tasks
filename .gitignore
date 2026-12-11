@@ -11,3 +11,5 @@ next-env.d.ts
 public/downloads/
 .qa/
 .DS_Store
+
+accounts.txt

@@ -36,7 +36,7 @@ export default function Reports() {
 
   const [mode, setMode] = useState<ReportMode>("team");
   const [memberId, setMemberId] = useState<string>(defaultMemberId);
-  const [f, set] = useState({ from: "", to: "", type: "", status: "", project: "" });
+  const [f, set] = useState({ from: "", to: "", type: "", status: "" });
   const [exporting, setExporting] = useState("");
 
   const activeMember = selectablePeople.find(p => p.id === memberId) ?? selectablePeople[0] ?? w.me;
@@ -49,7 +49,6 @@ export default function Reports() {
     && (!f.to || x.dueDate <= f.to)
     && (!f.status || x.status === f.status)
     && (!f.type || x.typeId === f.type)
-    && (!f.project || x.projectId === f.project)
   );
 
   const setIds = new Set(tasks.map(x => x.id));
@@ -64,7 +63,10 @@ export default function Reports() {
   const byState = statuses.map((x, i) => ({ label: t(...statusLabels[x]), value: tasks.filter(a => a.status === x).length, color: statusColors[i] }));
   const byPriority = priorities.map((x, i) => ({ label: t(...priorityLabels[x]), value: tasks.filter(a => a.priority === x).length, color: priorityColors[i] }));
   const byType = w.types.map(x => ({ label: localizedName(x, lang), value: tasks.filter(a => a.typeId === x.id).length, color: x.color }));
-  const byProject = w.projects.filter(x => !f.project || x.id === f.project).map(x => ({ label: localizedName(x, lang), value: tasks.filter(a => a.projectId === x.id).length, color: x.color }));
+  const bySharing = [
+    { label: t("موزّعة على الفريق", "Shared with the team"), value: tasks.filter(x => !!x.publishedAt).length, color: "#5948e9" },
+    { label: t("مسودات خاصة", "Private drafts"), value: tasks.filter(x => !x.publishedAt).length, color: "#94a3b8" },
+  ];
 
   const people: ReportPerson[] = selectablePeople.map(p => ({
     id: p.id,
@@ -165,7 +167,6 @@ export default function Reports() {
         <Field label={t("التسليم إلى", "Due through")}><input type="date" value={f.to} onChange={e => set({ ...f, to: e.target.value })}/></Field>
         <Field label={t("النوع", "Type")}><select value={f.type} onChange={e => set({ ...f, type: e.target.value })}><option value="">{t("كل الأنواع", "All types")}</option>{w.types.map(x => <option key={x.id} value={x.id}>{localizedName(x, lang)}</option>)}</select></Field>
         <Field label={t("الحالة", "Status")}><select value={f.status} onChange={e => set({ ...f, status: e.target.value })}><option value="">{t("كل الحالات", "All statuses")}</option>{statuses.map(x => <option key={x} value={x}>{t(...statusLabels[x])}</option>)}</select></Field>
-        <Field label={t("المشروع", "Project")}><select value={f.project} onChange={e => set({ ...f, project: e.target.value })}><option value="">{t("كل المشاريع", "All projects")}</option>{w.projects.map(x => <option key={x.id} value={x.id}>{localizedName(x, lang)}</option>)}</select></Field>
       </div>
     </section>
 
@@ -194,7 +195,7 @@ export default function Reports() {
       <section className="panel report-card"><PanelTitle title={t("توزيع الحالات", "Status distribution")} note={t("عدد المهام في كل حالة", "Task count for each status")} icon={BarChart3}/><div className="donut-row"><Donut data={byState} total={tasks.length} label={t("مهمة", "Tasks")}/><MetricBars data={byState}/></div></section>
       <section className="panel report-card"><PanelTitle title={t("الأولويات", "Priorities")} note={t("حجم العمل حسب الأولوية", "Workload by priority")}/><MetricBars data={byPriority}/></section>
       <section className="panel report-card"><PanelTitle title={t("أنواع المهام", "Task types")}/><MetricBars data={byType}/></section>
-      <section className="panel report-card"><PanelTitle title={t("المشاريع", "Projects")}/><MetricBars data={byProject}/></section>
+      <section className="panel report-card"><PanelTitle title={t("التوزيع على الفريق", "Sharing")}/><MetricBars data={bySharing}/></section>
     </div>
 
     {mode === "team" ? (
@@ -246,12 +247,9 @@ export default function Reports() {
             <tbody>
               {tasks.map(task => {
                 const type = w.types.find(x => x.id === task.typeId);
-                const proj = w.projects.find(x => x.id === task.projectId);
-                const roleIndex = task.assignees.indexOf(effectiveMemberId);
-                const roleLabel = task.responsibility === "joint" ? t("مشترك", "Shared") : roleIndex === 0 ? t("أساسي", "Lead") : t("مساعد", "Assistant");
                 return <tr key={task.id} onClick={() => openTask(task.id)}>
-                  <td><button type="button" className="task-row-title" onClick={e => { e.stopPropagation(); openTask(task.id); }}><TypeIcon item={type}/><span><strong>{task.title}</strong><small>{localizedName(proj ?? type, lang)}</small></span></button></td>
-                  <td>{roleLabel}</td>
+                  <td><button type="button" className="task-row-title" onClick={e => { e.stopPropagation(); openTask(task.id); }}><TypeIcon item={type}/><span><strong>{task.title}</strong><small>{localizedName(type, lang)}</small></span></button></td>
+                  <td>{task.assignees.length > 1 ? t("مشتركة", "Shared") : t("أساسي", "Sole owner")}</td>
                   <td><StatusPill state={task.status} lang={lang}/></td>
                   <td><PriorityPill priority={task.priority} lang={lang}/></td>
                   <td><Progress value={task.progress} show/></td>
@@ -328,15 +326,13 @@ function reportRows({ w, t, lang, mode, member, tasks, memberTaskTime }: ExportD
       t("البداية", "Start"),
       t("التسليم", "Due"),
       t("الإنجاز (%)", "Progress (%)"),
-      t("المشروع", "Project"),
       t("الوسوم", "Tags"),
       mode === "member" ? t("وقت العضو", "Member time") : t("الوقت المسجّل", "Logged time"),
     ],
     rows: tasks.map(x => {
-      const roleIndex = member ? x.assignees.indexOf(member.id) : -1;
       const roleCol = mode === "member" && member
-        ? (x.responsibility === "joint" ? t("مشترك", "Shared") : roleIndex === 0 ? t("أساسي", "Lead") : t("مساعد", "Assistant"))
-        : x.assignees.map(p => name(w, p)).join(" · ");
+        ? (x.assignees.length > 1 ? t("مشتركة", "Shared") : t("أساسي", "Sole owner"))
+        : x.assignees.length ? x.assignees.map(p => name(w, p)).join(" · ") : t("مسودة خاصة", "Private draft");
       const secs = mode === "member" ? memberTaskTime(x.id) : x.seconds;
       return [
         x.title,
@@ -347,7 +343,6 @@ function reportRows({ w, t, lang, mode, member, tasks, memberTaskTime }: ExportD
         x.startDate ?? "",
         x.dueDate,
         `${x.progress}%`,
-        localizedName(w.projects.find(y => y.id === x.projectId), lang),
         w.tags.filter(tag => x.tagIds.includes(tag.id)).map(tag => localizedName(tag, lang)).join(" · "),
         duration(secs, lang),
       ];

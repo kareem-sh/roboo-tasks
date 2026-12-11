@@ -5,7 +5,7 @@ import { adminOnly } from "./admin-service";
 import { getSettings, type Actor } from "./auth";
 import { loadTask } from "./data";
 import { AppError, deny, notFound } from "./http";
-import { permitted } from "./model";
+import { permitted, related } from "./model";
 import { addComment } from "./task-service";
 
 export const maxFile = 8 * 1024 * 1024;
@@ -43,7 +43,7 @@ type FileRow = Awaited<ReturnType<typeof prepareFiles>>[number];
 export async function attach(actor: Actor, taskId: string, files: FileRow[], comment?: string) {
   return db.transaction(async tx => {
     const config = await getSettings(tx); const task = await loadTask(actor, config, taskId, tx);
-    if (task.archivedAt || !permitted(actor, "comment")) deny();
+    if (task.deletedAt || (!related(actor, task) && !permitted(actor, "comment"))) deny();
     const row = comment === undefined ? null : await addComment(tx, actor, config, task.id, comment);
     await tx.insert(assets).values(files.map(file => ({ ...file, kind: "task" as const, taskId, commentId: row?.id, uploaderId: actor.id })));
     return { ok: true };

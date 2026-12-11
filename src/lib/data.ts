@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { assets, assignments, comments, events, notices, projects, series, subtasks, tags, tasks, taskTags, templates, timeEntries, types, users } from "@/db/schema";
+import { assets, assignments, comments, events, notices, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
 import { type Actor, type Db, getSettings, isDemo } from "./auth";
 import { notFound } from "./http";
 import { defaultPrefs, getDay, memberPermissions, permitted, type Me, type Person, type Settings, type Task, type TaskDetail, type Workspace } from "./model";
@@ -13,11 +13,15 @@ export function person(row: Actor, withPermissions = false): Person {
 export function me(row: Actor): Me {
   return { ...person(row), permissions: { ...memberPermissions, ...row.permissions }, prefs: { ...defaultPrefs, ...row.prefs }, bio: row.bio, board: row.board, pins: row.pins };
 }
+/** Personal drafts stay with their creator until they are assigned to the team. */
+const shared = () => isNotNull(tasks.publishedAt);
 export function taskScope(actor: Actor, settings: Settings) {
   if (actor.role === "admin") return undefined;
   if (!permitted(actor, "view")) return sql`false`;
-  return and(isNull(tasks.deletedAt), settings.visibility === "related" ? or(eq(tasks.creatorId, actor.id), exists(db.select({ value: sql`1` }).from(assignments)
-    .where(and(eq(assignments.taskId, tasks.id), eq(assignments.userId, actor.id)))), exists(db.select({ value: sql`1` }).from(subtasks).where(and(eq(subtasks.taskId, tasks.id), eq(subtasks.assigneeId, actor.id))))) : undefined);
+  const mine = or(eq(tasks.creatorId, actor.id),
+    exists(db.select({ value: sql`1` }).from(assignments).where(and(eq(assignments.taskId, tasks.id), eq(assignments.userId, actor.id)))),
+    exists(db.select({ value: sql`1` }).from(subtasks).where(and(eq(subtasks.taskId, tasks.id), eq(subtasks.assigneeId, actor.id)))));
+  return and(isNull(tasks.deletedAt), settings.visibility === "related" ? mine : or(shared(), mine));
 }
 export async function taskPeople(client: Db, taskId: string) {
   return (await client.select({ id: assignments.userId }).from(assignments).where(eq(assignments.taskId, taskId)).orderBy(asc(assignments.position))).map(x => x.id);
@@ -51,9 +55,9 @@ async function presentTasks(rows: (typeof tasks.$inferSelect)[], client: Db): Pr
   const byPerson = group(people, x => x.taskId), byTag = group(labels, x => x.taskId), byTime = group(time, x => x.taskId);
   const bySub = new Map(subs.map(s => [s.taskId, s])), byChat = new Map(chat.map(s => [s.taskId, s.total])), byFile = new Map(files.map(s => [s.taskId, s.total]));
   return { items: rows.map(row => ({
-    id: row.id, title: row.title, description: row.description, notes: row.notes, typeId: row.typeId, status: row.status, priority: row.priority, responsibility: row.responsibility,
-    creatorId: row.creatorId, startDate: row.startDate, dueDate: row.dueDate, progress: row.progress, projectId: row.projectId, seriesId: row.seriesId,
-    archivedAt: iso(row.archivedAt), deletedAt: iso(row.deletedAt), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), revision: row.revision,
+    id: row.id, title: row.title, typeId: row.typeId, status: row.status, priority: row.priority,
+    creatorId: row.creatorId, startDate: row.startDate, dueDate: row.dueDate, progress: row.progress, projectId: row.projectId, publishedAt: iso(row.publishedAt),
+    deletedAt: iso(row.deletedAt), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), revision: row.revision,
     assignees: (byPerson.get(row.id) ?? []).map(p => p.userId), assignmentDates: Object.fromEntries((byPerson.get(row.id) ?? []).map(p => [p.userId,p.assignedAt.toISOString()])), tagIds: (byTag.get(row.id) ?? []).map(t => t.tagId),
     subCount: bySub.get(row.id)?.total ?? 0, subAssignees: bySub.get(row.id)?.assignees ?? [], subDone: bySub.get(row.id)?.done ?? 0, commentCount: byChat.get(row.id) ?? 0, assetCount: byFile.get(row.id) ?? 0,
     seconds: (byTime.get(row.id) ?? []).reduce((sum, t) => sum + t.seconds, 0),
@@ -61,23 +65,19 @@ async function presentTasks(rows: (typeof tasks.$inferSelect)[], client: Db): Pr
 }
 export async function readWorkspace(actor: Actor): Promise<Workspace> {
   const config = await getSettings(); const admin = actor.role === "admin";
-  const [people, taskRows, allTypes, allTags, allProjects, allEvents, allNotices, allTemplates, allSeries] = await Promise.all([
+  const [people, taskRows, allTypes, allTags, allEvents, allNotices] = await Promise.all([
     db.select().from(users).orderBy(asc(users.createdAt), asc(users.name)),
     db.select().from(tasks).where(taskScope(actor, config)).orderBy(desc(tasks.createdAt), desc(tasks.id)),
     db.select().from(types).orderBy(asc(types.name)), db.select().from(tags).orderBy(asc(tags.name)),
-    db.select().from(projects).orderBy(asc(projects.createdAt), asc(projects.name)), db.select().from(events).orderBy(asc(events.date), asc(events.time)),
+    db.select().from(events).orderBy(asc(events.date), asc(events.time)),
     db.select({ id: notices.id, kind: notices.kind, label: notices.label, href: notices.href, readAt: notices.readAt, createdAt: notices.createdAt }).from(notices).where(eq(notices.userId, actor.id)).orderBy(desc(notices.createdAt)).limit(150),
-    admin ? db.select().from(templates).orderBy(desc(templates.createdAt)) : [],
-    admin ? db.select().from(series).orderBy(asc(series.nextDate)) : [],
   ]);
   const { items, timeByPerson } = await presentTasks(taskRows, db);
   const visibleTasks = new Set(items.filter(x => !x.deletedAt).map(x => x.id)); const visibleEvents = new Set(allEvents.map(x => x.id));
   return { me: me(actor), people: people.map(row => person(row, admin && !row.deletedAt)), tasks: items, types: allTypes, tags: allTags,
-    projects: allProjects.map(p => ({ ...p, createdAt: p.createdAt.toISOString() })),
     events: allEvents.map(({ id, title, date, time, location, description, participants, typeId, projectId, creatorId, color }) => ({ id, title, date, time, location, description, participants, typeId, projectId, creatorId, color })),
     notices: allNotices.filter(n => !n.href || (n.href.startsWith("task:") ? visibleTasks.has(n.href.slice(5)) : visibleEvents.has(n.href.slice(6))))
       .map(n => ({ ...n, readAt: iso(n.readAt), createdAt: n.createdAt.toISOString() })),
-    templates: allTemplates.map(({ createdAt: _createdAt, ...data }) => data), series: allSeries.map(s => ({ id: s.id, title: s.draft.title, frequency: s.frequency, nextDate: s.nextDate, enabled: s.enabled })),
     settings: config, timeByPerson: admin ? timeByPerson : [], today: getDay(new Date(), config.timezone),
     pushKey: process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY && process.env.VAPID_SUBJECT ? process.env.VAPID_PUBLIC_KEY : null, demo: isDemo() && !!config.demoSeed,
   };
