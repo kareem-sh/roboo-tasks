@@ -3,9 +3,9 @@
 import { createContext, useContext } from "react";
 import type { Lang, Task, TaskDraft, TeamEvent, Workspace } from "@/lib/model";
 
-export type Section = "dashboard" | "tasks" | "calendar" | "reports" | "team" | "trash" | "settings" | "notifications";
-export type Filters = { query: string; who: string; status: string; type: string; priority: string; tag: string; start: string; due: string; flag: string };
-export const blankFilters: Filters = { query: "", who: "", status: "", type: "", priority: "", tag: "", start: "", due: "", flag: "" };
+export type Section = "dashboard" | "tasks" | "calendar" | "reports" | "team" | "trash" | "archive" | "settings" | "notifications";
+export type Filters = { query: string; who: string; status: string; type: string; priority: string; tag: string; start: string; due: string; addedFrom: string; addedTo: string; dueWithin: string; flag: string };
+export const blankFilters: Filters = { query: "", who: "", status: "", type: "", priority: "", tag: "", start: "", due: "", addedFrom: "", addedTo: "", dueWithin: "", flag: "" };
 export type Translate = (ar: string, en: string) => string;
 export type Run = <T = Record<string, unknown>>(action: string, input?: unknown, message?: string | false) => Promise<T | null>;
 /** Who a task belongs to once it is shared with the team. */

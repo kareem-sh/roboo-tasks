@@ -15,13 +15,18 @@ export function me(row: Actor): Me {
 }
 /** Personal drafts stay with their creator until they are assigned to the team. */
 const shared = () => isNotNull(tasks.publishedAt);
+/**
+ * Members only ever see their own work: tasks they created, tasks assigned to them,
+ * and subtasks assigned to them. A task shared between the member and someone else
+ * still shows up for both — nobody else's tasks ever leak in.
+ */
 export function taskScope(actor: Actor, settings: Settings) {
   if (actor.role === "admin") return undefined;
   if (!permitted(actor, "view")) return sql`false`;
   const mine = or(eq(tasks.creatorId, actor.id),
     exists(db.select({ value: sql`1` }).from(assignments).where(and(eq(assignments.taskId, tasks.id), eq(assignments.userId, actor.id)))),
     exists(db.select({ value: sql`1` }).from(subtasks).where(and(eq(subtasks.taskId, tasks.id), eq(subtasks.assigneeId, actor.id)))));
-  return and(isNull(tasks.deletedAt), settings.visibility === "related" ? mine : or(shared(), mine));
+  return and(isNull(tasks.deletedAt), mine);
 }
 export async function taskPeople(client: Db, taskId: string) {
   return (await client.select({ id: assignments.userId }).from(assignments).where(eq(assignments.taskId, taskId)).orderBy(asc(assignments.position))).map(x => x.id);
@@ -57,8 +62,9 @@ async function presentTasks(rows: (typeof tasks.$inferSelect)[], client: Db): Pr
   return { items: rows.map(row => ({
     id: row.id, title: row.title, typeId: row.typeId, status: row.status, priority: row.priority,
     creatorId: row.creatorId, startDate: row.startDate, dueDate: row.dueDate, progress: row.progress, projectId: row.projectId, publishedAt: iso(row.publishedAt),
-    deletedAt: iso(row.deletedAt), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), revision: row.revision,
+    deletedAt: iso(row.deletedAt), completedAt: iso(row.completedAt), archivedAt: iso(row.archivedAt), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), revision: row.revision,
     assignees: (byPerson.get(row.id) ?? []).map(p => p.userId), assignmentDates: Object.fromEntries((byPerson.get(row.id) ?? []).map(p => [p.userId,p.assignedAt.toISOString()])), tagIds: (byTag.get(row.id) ?? []).map(t => t.tagId),
+    personProgress: Object.fromEntries((byPerson.get(row.id) ?? []).filter(p => p.progress !== null).map(p => [p.userId, p.progress as number])),
     subCount: bySub.get(row.id)?.total ?? 0, subAssignees: bySub.get(row.id)?.assignees ?? [], subDone: bySub.get(row.id)?.done ?? 0, commentCount: byChat.get(row.id) ?? 0, assetCount: byFile.get(row.id) ?? 0,
     seconds: (byTime.get(row.id) ?? []).reduce((sum, t) => sum + t.seconds, 0),
   })), timeByPerson: time };

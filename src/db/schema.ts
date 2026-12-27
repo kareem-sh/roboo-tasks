@@ -34,12 +34,12 @@ export const tasks = pgTable("roboo_tasks", {
   typeId: uuid("type_id").notNull().references(() => types.id), status: states("status").notNull().default("new"), priority: urgency("priority").notNull().default("medium"),
   creatorId: uuid("creator_id").references(() => users.id, { onDelete: "set null" }),
   startDate: date("start_date"), dueDate: date("due_date").notNull(), progress: integer("progress").notNull().default(0), projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
-  publishedAt: when("published_at"), deletedAt: when("deleted_at"),
+  publishedAt: when("published_at"), deletedAt: when("deleted_at"), completedAt: when("completed_at"), archivedAt: when("archived_at"),
   createdAt: now("created_at"), updatedAt: now("updated_at"), revision: integer("revision").notNull().default(1),
-}, t => [index().on(t.dueDate, t.status), index().on(t.creatorId), index().on(t.projectId), index().on(t.typeId), index().on(t.deletedAt), index().on(t.publishedAt)]);
+}, t => [index().on(t.dueDate, t.status), index().on(t.creatorId), index().on(t.projectId), index().on(t.typeId), index().on(t.deletedAt), index().on(t.publishedAt), index().on(t.archivedAt)]);
 export const assignments = pgTable("roboo_assignments", {
   taskId: uuid("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }), userId: uuid("user_id").notNull().references(() => users.id), position: integer("position").notNull(),
-  assignedAt: now("assigned_at"),
+  progress: integer("progress"), assignedAt: now("assigned_at"),
 }, t => [primaryKey({ columns: [t.taskId, t.userId] }), index().on(t.userId)]);
 export const taskTags = pgTable("roboo_task_tags", {
   taskId: uuid("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }), tagId: uuid("tag_id").notNull().references(() => tags.id, { onDelete: "cascade" }),

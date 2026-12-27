@@ -2,7 +2,7 @@
 
 import { useState, type CSSProperties } from "react";
 import { ArrowUpLeft, ArrowUpRight, CalendarCheck2, CalendarDays, CircleAlert, CircleCheck, Clock3, EyeOff, Layers3, ListTodo, MapPin, Plus, Search, SlidersHorizontal, Sparkles, UsersRound, X } from "lucide-react";
-import { activeTasks, isOverdue, permitted, priorities, priorityLabels, statuses, statusLabels, type Task } from "@/lib/model";
+import { isOverdue, liveTasks, permitted, priorities, priorityLabels, statuses, statusLabels, type Task } from "@/lib/model";
 import { isShared, taskSearch, useWork } from "./context";
 import { Arrow, AvatarGroup, Button, DateInline, Empty, fmtDay, localizedName, PageTitle, PanelTitle, PinMark, PriorityPill, Progress, StatusPill, TypeIcon } from "./ui";
 
@@ -16,7 +16,7 @@ export default function Dashboard() {
   const [showFilters, setShowFilters] = useState(false);
   const [draftsOnly, setDraftsOnly] = useState(false);
 
-  const tasks = activeTasks(w.tasks).filter(task => isShared(task) || task.creatorId === w.me.id);
+  const tasks = liveTasks(w.tasks).filter(task => isShared(task) || task.creatorId === w.me.id);
   const team = isAdmin ? tasks.filter(isShared) : tasks;
   const mine = tasks.filter(task => task.assignees.includes(w.me.id));
   const drafts = tasks.filter(task => task.creatorId === w.me.id && !isShared(task));

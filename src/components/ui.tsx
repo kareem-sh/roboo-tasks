@@ -61,6 +61,13 @@ export function Modal({ title, subtitle, close, children, drawer = false, wide =
 export function FooterActions({ lang, close, busy, label }: { lang: Lang; close: () => void; busy?: boolean; label?: string }) {
   return <footer className="modal-actions"><Button variant="secondary" onClick={close}>{lang === "ar" ? "إلغاء" : "Cancel"}</Button><Button variant="primary" type="submit" busy={busy}>{label ?? (lang === "ar" ? "حفظ التغييرات" : "Save changes")}</Button></footer>;
 }
+/** Small confirmation dialog for actions that are easy to trigger by accident, like dragging a card to another column. */
+export function ConfirmDialog({ title, message, note, lang, busy = false, confirmLabel, onConfirm, close }: { title: string; message: string; note?: string; lang: Lang; busy?: boolean; confirmLabel?: string; onConfirm: () => void; close: () => void }) {
+  return <Modal title={title} close={close} lang={lang}><form onSubmit={e => { e.preventDefault(); onConfirm(); }}>
+    <div className="modal-body stack"><p className="description">{message}</p>{note && <p className="muted small">{note}</p>}</div>
+    <FooterActions lang={lang} close={close} busy={busy} label={confirmLabel ?? (lang === "ar" ? "تأكيد" : "Confirm")}/>
+  </form></Modal>;
+}
 export function Spinner({ text }: { text?: string }) { return <div className="spinner"><LoaderCircle size={21} className="spin"/>{text && <span>{text}</span>}</div>; }
 export function StatusPill({ state, lang }: { state: Status; lang: Lang }) { return <span className={`pill status-${state}`}><i/>{statusLabels[state][lang === "ar" ? 0 : 1]}</span>; }
 export function PriorityPill({ priority, lang }: { priority: Priority; lang: Lang }) { const Icon = priority === "urgent" ? CircleAlert : priority === "high" ? ArrowUp : priority === "low" ? ArrowDown : null;

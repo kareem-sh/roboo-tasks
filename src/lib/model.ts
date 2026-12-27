@@ -51,6 +51,7 @@ export type TaskDraft = {
 };
 export type Task = Omit<TaskDraft, "subtasks"> & {
   id: string; assignees: string[]; creatorId: string | null; projectId: string | null; publishedAt: string | null; deletedAt: string | null; createdAt: string; updatedAt: string; revision: number;
+  completedAt: string | null; archivedAt: string | null; personProgress?: Record<string, number>;
   subCount: number; subDone: number; commentCount: number; assetCount: number; seconds: number; assignmentDates?: Record<string, string>; subAssignees?: string[];
 };
 export type Asset = { id: string; name: string; mime: string; size: number; commentId: string | null; uploaderId: string | null };
@@ -94,3 +95,5 @@ export function moveDay(day: string, amount: number) {
 export function dayDistance(a: string, b: string) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
 /** Every task that is not in the trash, whether or not it was shared with the team yet. */
 export function activeTasks(tasks: Task[]) { return tasks.filter(t => !t.deletedAt); }
+/** Working set for boards, dashboards and the calendar: archived completed tasks stay out of the way. */
+export function liveTasks(tasks: Task[]) { return tasks.filter(t => !t.deletedAt && !t.archivedAt); }

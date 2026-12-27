@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Bell, BellOff, Check, ClipboardList, Clock3, Copy, Download, EyeOff, File, ListChecks, MessageSquare, Paperclip, Pencil, Pin, Play, Plus, RotateCcw, Send, Share2, Square, Trash2, TriangleAlert, UserX } from "lucide-react";
+import { Archive, ArchiveRestore, Bell, BellOff, Check, ClipboardList, Clock3, Copy, Download, EyeOff, File, ListChecks, MessageSquare, Paperclip, Pencil, Pin, Play, Plus, RotateCcw, Send, Share2, Square, Trash2, TriangleAlert, UserX } from "lucide-react";
 import { canDelete, canEdit, canProgress, isOverdue, permitted, related, statuses, statusLabels, type SubDraft, type Subtask, type Task, type TaskDetail } from "@/lib/model";
 import { api, isShared, uploadFiles, useWork, type Ownership } from "./context";
 import { Avatar, Button, DateInline, duration, Empty, Field, FileInput, fmtTime, FooterActions, IconButton, localizedName, Modal, PriorityPill, Progress, Spinner, splitSeconds, StatusPill, TaxPill } from "./ui";
@@ -15,6 +15,7 @@ export default function TaskDrawer({ id, close }: {id:string;close:()=>void}) {
   const load=useCallback(async(signal?:AbortSignal)=>{try{ const d=await api<TaskDetail>(`/api/workspace?task=${encodeURIComponent(id)}`,lang,{signal}); if(!signal?.aborted){setDetail(d);setError("");} }catch(e){if(!signal?.aborted)setError(String((e as Error).message));}},[id,lang]);
   useEffect(()=>{const controller=new AbortController(); void load(controller.signal); const interval=setInterval(()=>void load(controller.signal),12000); return()=>{controller.abort();clearInterval(interval);};},[load,summary?.revision,summary?.assetCount,summary?.commentCount,summary?.subCount,summary?.subDone,summary?.seconds]);
   const task=detail?.task??summary; const isTrash=!!task?.deletedAt; const closed=isTrash; const draft=!!task && !isShared(task);
+  const archived=!!task?.archivedAt&&!isTrash;
   async function lifecycle(operation:"trash"|"restore"|"purge") {
     if(!task) return;
     if(operation==="trash" && !window.confirm(t("نقل هذه المهمة إلى سلة المحذوفات؟", "Move this task to Trash?")))return;
@@ -26,6 +27,11 @@ export default function TaskDrawer({ id, close }: {id:string;close:()=>void}) {
     if(!task) return;
     setPending(true); const ok=await run("publish",{id,revision:task.revision,...owner},t("تم توزيع المهمة على الفريق", "Task shared with the team"));setPending(false);
     if(ok){setSharing(null); await load();}
+  }
+  async function setArchived(archive:boolean) {
+    if(!task) return;
+    setPending(true); const ok=await run("archive",{id,revision:task.revision,archive},archive?t("أُرشفت المهمة ويمكن إيجادها في صفحة الأرشيف", "Task archived; find it on the archive page"):t("أُعيدت المهمة من الأرشيف", "Task restored from the archive"));setPending(false);
+    if(ok) await load();
   }
   async function unshare() {
     if(!task || !window.confirm(t("ستصبح المهمة خاصة بك ولن تظهر للبقية. هل تريد إلغاء التوزيع؟", "The task becomes private again and disappears for everyone else. Unshare it?"))) return;
@@ -46,11 +52,13 @@ export default function TaskDrawer({ id, close }: {id:string;close:()=>void}) {
   return <Modal title={task?.title??t("تفاصيل المهمة", "Task details")} subtitle={task?localizedName(w.types.find(x=>x.id===task.typeId),lang):undefined} close={close} lang={lang} drawer>
     {error ? <div className="modal-body"><div className="message message-error">{error}</div><Button onClick={()=>void load()}>{t("إعادة المحاولة", "Try again")}</Button></div> : !detail||!task ? <Spinner text={t("جارٍ تحميل المهمة…", "Loading task…")}/> : <>
       <div className="drawer-summary">
-        <div className="drawer-tags"><StatusPill state={task.status} lang={lang}/><PriorityPill priority={task.priority} lang={lang}/>{late&&<span className="overdue-chip"><TriangleAlert size={14}/>{t("متأخرة", "Overdue")}</span>}{draft&&<span className="secondary-pill"><EyeOff size={13}/>{t("خاصة بك", "Private to you")}</span>}{isTrash&&<span className="secondary-pill">{t("في سلة المحذوفات", "In Trash")}</span>}</div>
+        <div className="drawer-tags"><StatusPill state={task.status} lang={lang}/><PriorityPill priority={task.priority} lang={lang}/>{late&&<span className="overdue-chip"><TriangleAlert size={14}/>{t("متأخرة", "Overdue")}</span>}{draft&&<span className="secondary-pill"><EyeOff size={13}/>{t("خاصة بك", "Private to you")}</span>}{archived&&<span className="secondary-pill"><Archive size={13}/>{t("مؤرشفة", "Archived")}</span>}{isTrash&&<span className="secondary-pill">{t("في سلة المحذوفات", "In Trash")}</span>}</div>
         <div className="drawer-actions">
           {!closed&&canManage&&<Button onClick={()=>editTask(task)}><Pencil size={15}/>{t("تعديل", "Edit")}</Button>}
           {!closed&&draft&&canManage&&<Button variant="primary" onClick={()=>setSharing({assignees:[]})}><Share2 size={15}/>{t("توزيع على الفريق", "Share with team")}</Button>}
           {!closed&&!draft&&canManage&&<Button variant="ghost" onClick={()=>void unshare()} disabled={pending}><UserX size={15}/>{t("إلغاء التوزيع", "Unshare")}</Button>}
+          {!isTrash&&archived&&canManage&&<Button variant="primary" disabled={pending} onClick={()=>void setArchived(false)}><ArchiveRestore size={15}/>{t("استعادة من الأرشيف", "Restore from archive")}</Button>}
+          {!isTrash&&!archived&&!closed&&task.status==="completed"&&canManage&&<Button variant="ghost" disabled={pending} onClick={()=>void setArchived(true)}><Archive size={15}/>{t("أرشفة", "Archive")}</Button>}
           {!isTrash&&permitted(w.me,"create")&&<Button variant="ghost" onClick={duplicate}><Copy size={15}/>{t("نسخ", "Duplicate")}</Button>}
           {!closed&&(w.me.role==="admin"||related(w.me,task))&&<Button variant="ghost" onClick={()=>void run("pin",{id},false)} className={w.me.pins.includes(id)?"is-pinned":""}><Pin size={15}/>{w.me.pins.includes(id)?t("إلغاء التثبيت", "Unpin"):t("تثبيت", "Pin")}</Button>}
           {!closed&&!draft&&<Button variant="ghost" onClick={()=>void run("follow",{id},false)}>{following?<BellOff size={15}/>:<Bell size={15}/>} {following?t("إلغاء المتابعة", "Unfollow"):t("متابعة", "Follow")}</Button>}
@@ -76,6 +84,7 @@ function TaskInformation({detail,reload,openTime}:{detail:TaskDetail;reload:()=>
   return <div className="stack drawer-stack">
     <div className="info-grid"><div><span>{t("تاريخ البداية", "Start date")}</span>{task.startDate?<DateInline date={task.startDate} lang={lang}/>:<strong>—</strong>}</div><div><span>{t("موعد التسليم", "Due date")}</span><DateInline date={task.dueDate} lang={lang} overdue={isOverdue(task,w.today)}/></div><div><span>{t("النوع", "Type")}</span><strong>{localizedName(w.types.find(x=>x.id===task.typeId),lang)}</strong></div><div><span>{t("الحالة", "Status")}</span><StatusPill state={task.status} lang={lang}/></div><div className="info-span-2"><div className="split"><div><span>{t("وقت تنفيذ المهمة", "Task execution time")}</span><strong className="flex-line"><Clock3 size={15}/><bdi dir={lang==="ar"?"rtl":"ltr"}>{duration(task.seconds,lang)}</bdi></strong></div><Button variant="secondary" onClick={openTime}>{running?<Square size={14}/>:<Clock3 size={14}/>}{running?t("المؤقت يعمل الآن", "Timer running"):t("تحديد / تسجيل الوقت", "Track / log time")}</Button></div></div></div>
     <section><h3>{t("المسؤولون", "Assignees")}</h3>{task.assignees.length?<div className="assignee-list">{task.assignees.map((id,i)=>{const p=w.people.find(p=>p.id===id);return <span key={id} className="person-pill"><Avatar person={p} size={26}/><strong>{p?.name??"—"}</strong>{task.assignees.length>1&&<small>{i===0?t("أساسي", "Lead"):t("مساعد", "Assistant")}</small>}</span>;})}</div>:<p className="muted small">{t("لم تُوزّع هذه المهمة بعد؛ هي خاصة بك وحدك.", "This task is not shared yet; only you can see it.")}</p>}</section>
+    {task.assignees.length>1&&<section className="detail-panel"><h3>{t("الإنجاز والوقت لكل عضو", "Progress and time per member")}</h3><div className="person-progress-list">{task.assignees.map(id=>{const p=w.people.find(x=>x.id===id);const value=task.personProgress?.[id]??task.progress;const seconds=time.filter(x=>x.userId===id).reduce((a,x)=>a+x.seconds,0);return <div className="person-progress-row" key={id}><Avatar person={p} size={26}/><strong>{p?.name??"—"}</strong><div className="person-progress-track"><Progress value={value} show label={t("نسبة الإنجاز", "Progress percentage")}/></div><span className="table-time"><Clock3 size={13}/><bdi dir={lang==="ar"?"rtl":"ltr"}>{duration(seconds,lang)}</bdi></span></div>;})}</div><p className="muted small">{t("نسبة المهمة العامة هي متوسط نسب الأعضاء، والوقت يُسجَّل لكل عضو على حدة.", "The overall figure is the average of the members’ progress; time is logged per member.")}</p></section>}
     {!!task.tagIds.length&&<div className="tag-list">{w.tags.filter(x=>task.tagIds.includes(x.id)).map(x=><TaxPill item={x} lang={lang} key={x.id}/>)}</div>}
     <section className="detail-panel"><h3>{t("نسبة الإنجاز", "Progress")}</h3><Progress value={task.progress} show/>{clean&&canProgress(w.me,task)&&<ProgressEditor key={task.revision} task={task} reload={reload}/>}</section>
     <section className="detail-panel"><h3><Paperclip size={16}/>{t("المرفقات", "Attachments")}</h3><AttachmentList files={assets.filter(a=>!a.commentId)}/>{!assets.some(x=>!x.commentId)&&<p className="muted small">{t("لا يوجد أي مرفق.", "No task attachments yet.")}</p>}
@@ -84,8 +93,9 @@ function TaskInformation({detail,reload,openTime}:{detail:TaskDetail;reload:()=>
 }
 function open(task:Task) { return !task.deletedAt; }
 function ProgressEditor({task,reload}:{task:Task;reload:()=>Promise<void>}) {
-  const {t,run}=useWork();const [status,setStatus]=useState(task.status);const [n,setN]=useState(task.progress);const [busy,setBusy]=useState(false);
-  return <form className="progress-edit" onSubmit={async e=>{e.preventDefault();setBusy(true);if(await run("progress",{id:task.id,revision:task.revision,status,progress:n}))await reload();setBusy(false);}}><Field label={t("الحالة", "Status")}><select value={status} onChange={e=>setStatus(e.target.value as Task["status"])}>{statuses.map(s=><option key={s} value={s}>{t(...statusLabels[s])}</option>)}</select></Field><Field label={t("الإنجاز %", "Progress %")}><input type="number" aria-label={t("نسبة الإنجاز", "Progress percentage")} min={0} max={100} value={n} onChange={e=>setN(Number(e.target.value))}/></Field><Button type="submit" busy={busy} disabled={status===task.status&&n===task.progress}><Check size={16}/>{t("تحديث", "Update")}</Button></form>;
+  const {t,run,w}=useWork();const [status,setStatus]=useState(task.status);const [n,setN]=useState(task.progress);const [busy,setBusy]=useState(false);
+  const personal=!canEdit(w.me,task)&&task.assignees.includes(w.me.id)&&task.assignees.length>1;
+  return <form className="progress-edit" onSubmit={async e=>{e.preventDefault();setBusy(true);if(await run("progress",{id:task.id,revision:task.revision,status,progress:n}))await reload();setBusy(false);}}><Field label={t("الحالة", "Status")}><select value={status} onChange={e=>setStatus(e.target.value as Task["status"])}>{statuses.map(s=><option key={s} value={s}>{t(...statusLabels[s])}</option>)}</select></Field><Field label={t("الإنجاز %", "Progress %")}><input type="number" aria-label={t("نسبة الإنجاز", "Progress percentage")} min={0} max={100} value={n} onChange={e=>setN(Number(e.target.value))}/></Field><Button type="submit" busy={busy} disabled={status===task.status&&n===task.progress}><Check size={16}/>{t("تحديث", "Update")}</Button>{personal&&<p className="muted small">{t("يُسجَّل الإنجاز على نسبتك الخاصة، ونسبة المهمة تصبح متوسط أعضائها.", "Your figure is saved as your own progress; the task figure becomes the average of its members.")}</p>}</form>;
 }
 function AttachmentList({files}:{files:TaskDetail["assets"]}) {
   const {t}=useWork();

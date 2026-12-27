@@ -2,7 +2,7 @@
 
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { CalendarDays, Clock3, ChevronLeft, ChevronRight, ListTodo, MapPin, Pencil, Plus, Trash2 } from "lucide-react";
-import { activeTasks, colors, isOverdue, moveDay, permitted, type TeamEvent } from "@/lib/model";
+import { colors, isOverdue, liveTasks, moveDay, permitted, type TeamEvent } from "@/lib/model";
 import { isShared, type EventEditorConfig, useWork } from "./context";
 import { Arrow, Avatar, Button, DateInline, Empty, Field, fmtDay, FooterActions, IconButton, localizedName, Modal, PageTitle, PanelTitle, Picker } from "./ui";
 
@@ -14,7 +14,7 @@ export function Calendar() {
   const weekStart=lang==="ar"?0:1;const shift=(first.getUTCDay()-weekStart+7)%7;const num=Math.ceil((shift+(Date.parse(next.toISOString().slice(0,10))-Date.parse(month))/86400000)/7)*7;
   const cells=Array.from({length:num},(_,i)=>moveDay(month,i-shift));
   // Members only ever see the tasks assigned to them plus their own drafts, so there is no member filter for them.
-  const mine=(isAdmin?activeTasks(w.tasks):activeTasks(w.tasks).filter(x=>x.creatorId===w.me.id||x.assignees.includes(w.me.id))).filter(x=>isShared(x)||x.creatorId===w.me.id);
+  const mine=(isAdmin?liveTasks(w.tasks):liveTasks(w.tasks).filter(x=>x.creatorId===w.me.id||x.assignees.includes(w.me.id))).filter(x=>isShared(x)||x.creatorId===w.me.id);
   const filtered=mine.filter(x=>(!filters.who||x.assignees.includes(filters.who))&&(!filters.type||x.typeId===filters.type));
   const eFiltered=w.events.filter(x=>(!filters.who||x.participants.includes(filters.who))&&(!filters.type||x.typeId===filters.type));
   const slots:Slot[]=[...eFiltered.map(e=>({id:`event${e.id}`,recordId:e.id,kind:"event" as const,title:e.title,date:e.date,color:e.color,time:e.time})),...filtered.flatMap(task=>{const color=w.types.find(x=>x.id===task.typeId)?.color??"#5948e9";const late=isOverdue(task,w.today);return [{id:`due${task.id}`,recordId:task.id,kind:"due" as const,title:task.title,date:task.dueDate,color:late?"#c44b45":color,late},...(task.startDate&&task.startDate!==task.dueDate?[{id:`start${task.id}`,recordId:task.id,kind:"start" as const,title:task.title,date:task.startDate,color}]:[])];})];

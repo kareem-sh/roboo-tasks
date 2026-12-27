@@ -8,7 +8,7 @@ import { loadTask } from "./data";
 import { deny, notFound } from "./http";
 import { importTasks } from "./import-service";
 import { statuses } from "./model";
-import { addComment, changeSubtask, dropTask, publishTask, saveOrder, saveTask, setProgress, subState, taskLifecycle, timeAction, togglePin, unpublishTask } from "./task-service";
+import { addComment, changeSubtask, dropTask, publishTask, saveOrder, saveTask, setProgress, subState, taskArchive, taskLifecycle, timeAction, togglePin, unpublishTask } from "./task-service";
 import * as v from "./validation";
 
 const key = z.object({ id: v.id });
@@ -27,6 +27,7 @@ export async function act(actor: Actor, action: string, input: unknown) {
       case "publish": { const a = key.extend({ revision: v.version }).and(owner).parse(input); const row = await publishTask(tx, actor, config, a.id, a.revision, a); return { revision: row.revision }; }
       case "unpublish": { const a = key.extend({ revision: v.version }).parse(input); await unpublishTask(tx, actor, config, a.id, a.revision); break; }
       case "progress": { const a = key.extend({ revision: v.version, status: z.enum(statuses), progress: z.number().int().min(0).max(100) }).parse(input); await setProgress(tx, actor, config, a.id, a.revision, a.status, a.progress); break; }
+      case "archive": { const a = key.extend({ revision: v.version, archive: z.boolean() }).parse(input); await taskArchive(tx, actor, config, a.id, a.revision, a.archive); break; }
       case "lifecycle": { const a = key.extend({ revision: v.version, operation: z.enum(["trash", "restore", "purge"]), confirmed: z.boolean().optional() }).parse(input); await taskLifecycle(tx, actor, config, a.id, a.revision, a.operation, a.confirmed); break; }
       case "follow": {
         const {id} = key.parse(input);

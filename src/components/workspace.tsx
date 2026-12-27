@@ -1,26 +1,27 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { BarChart3, Bell, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Command, Download, Eye, EyeOff, Globe2, LayoutDashboard, ListTodo, LockKeyhole, LogOut, Menu, Moon, Search, Settings2, Sparkles, Sun, Trash2, UserRound, UsersRound, X, type LucideIcon } from "lucide-react";
-import { activeTasks, permitted, type Entry, type Lang, type Task, type TeamEvent, type Workspace } from "@/lib/model";
+import { Archive, BarChart3, Bell, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Command, Download, Eye, EyeOff, Globe2, LayoutDashboard, ListTodo, LockKeyhole, LogOut, Menu, Moon, Search, Settings2, Sparkles, Sun, Trash2, UserRound, UsersRound, X, type LucideIcon } from "lucide-react";
+import { liveTasks, permitted, type Entry, type Lang, type Task, type TeamEvent, type Workspace } from "@/lib/model";
 import { Team, SystemSettings } from "./admin";
 import { Calendar, EventDetails, EventEditor } from "./calendar-projects";
 import { api, isShared, matchText, requestAction, taskSearch, translator, type EventEditorConfig, type Filters, type Run, type Section, type TaskEditorConfig, type TaskFormValues as TaskValues, WorkspaceContext } from "./context";
 import Dashboard from "./dashboard";
 import { NoticeList, Notifications, Profile } from "./profile-notices";
 import Reports from "./reports";
-import TaskBoard, { TrashLibrary } from "./task-board";
+import TaskBoard, { ArchiveLibrary, TrashLibrary } from "./task-board";
 import TaskDrawer from "./task-drawer";
 import TaskEditor from "./task-editor";
 import { Arrow, Avatar, Brand, Button, IconButton, localizedName, TypeIcon } from "./ui";
 
 const sections: Record<Section,{label:[string,string];icon:LucideIcon;admin?:boolean}> = {
   dashboard:{label:["لوحة التحكم", "Dashboard"],icon:LayoutDashboard,admin:true},tasks:{label:["المهام", "Tasks"],icon:ListTodo},calendar:{label:["التقويم", "Calendar"],icon:CalendarDays},
-  reports:{label:["التقارير", "Reports"],icon:BarChart3,admin:true},team:{label:["إدارة الفريق", "Team management"],icon:UsersRound,admin:true},trash:{label:["سلة المحذوفات", "Trash"],icon:Trash2,admin:true},settings:{label:["الإعدادات", "Settings"],icon:Settings2,admin:true},notifications:{label:["الإشعارات", "Notifications"],icon:Bell},
+  reports:{label:["التقارير", "Reports"],icon:BarChart3,admin:true},team:{label:["إدارة الفريق", "Team management"],icon:UsersRound,admin:true},trash:{label:["سلة المحذوفات", "Trash"],icon:Trash2,admin:true},
+  archive:{label:["أرشيف المنجز", "Completed archive"],icon:Archive},settings:{label:["الإعدادات", "Settings"],icon:Settings2,admin:true},notifications:{label:["الإشعارات", "Notifications"],icon:Bell},
 };
 const primary:Section[]=["dashboard","tasks","calendar"];
-const memberPrimary:Section[]=["tasks","calendar"];
-const admin:Section[]=["reports","team","trash","settings"];
+const memberPrimary:Section[]=["tasks","archive","calendar"];
+const admin:Section[]=["reports","team","trash","archive","settings"];
 function homeSection(w:Workspace|null|undefined):Section {if(!w||w.me.role==="admin")return "dashboard";return permitted(w.me,"view")||permitted(w.me,"create")?"tasks":"calendar";}
 function hashSection(fallback:Section="dashboard"):Section {const hash=typeof window!=="undefined"?window.location.hash.slice(1):"";return Object.prototype.hasOwnProperty.call(sections,hash)?hash as Section:fallback;}
 export default function WorkspaceApp({initial}:{initial:Entry}) {
@@ -62,7 +63,7 @@ export default function WorkspaceApp({initial}:{initial:Entry}) {
       <div className="app-main"><Topbar active={visibleSection} openNav={()=>setMobile(true)} signOut={()=>void signOut()} />
         <main className="main-content" id="workspace-main" tabIndex={-1}>
           {visibleSection==="dashboard"&&<Dashboard/>}{visibleSection==="tasks"&&<TaskBoard seed={tasksSeed.filters} key={tasksSeed.token}/>} {visibleSection==="calendar"&&<Calendar/>}
-          {visibleSection==="trash"&&<TrashLibrary key="trash"/>}{visibleSection==="reports"&&<Reports/>}{visibleSection==="team"&&<Team/>}{visibleSection==="settings"&&<SystemSettings/>}{visibleSection==="notifications"&&<Notifications/>}
+          {visibleSection==="trash"&&<TrashLibrary key="trash"/>}{visibleSection==="archive"&&<ArchiveLibrary key="archive"/>}{visibleSection==="reports"&&<Reports/>}{visibleSection==="team"&&<Team/>}{visibleSection==="settings"&&<SystemSettings/>}{visibleSection==="notifications"&&<Notifications/>}
           <footer className="app-footer"><span><Sparkles size={13}/>{t("خطوات صغيرة، إنجازات كبيرة.", "Small steps, big achievements.")}</span><bdi>{w.settings.orgName} Workspace</bdi></footer>
         </main>
       </div>
@@ -91,7 +92,7 @@ function Topbar({active,openNav,signOut}:{active:Section;openNav:()=>void;signOu
   const role=isAdmin?t("مسؤول النظام", "Administrator"):t("عضو الفريق", "Team member");const count=w.notices.filter(n=>!n.readAt).length;
   const Chev=lang==="ar"?ChevronLeft:ChevronRight;
   useEffect(()=>{const keyboard=(e:KeyboardEvent)=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();search.current?.focus();}if(e.key==="Escape")setPopup(null);};const outside=(e:PointerEvent)=>{if(e.target instanceof Node&&!header.current?.contains(e.target))setPopup(null);};window.addEventListener("keydown",keyboard);window.addEventListener("pointerdown",outside);return()=>{window.removeEventListener("keydown",keyboard);window.removeEventListener("pointerdown",outside);};},[]);
-  const searchableTasks=activeTasks(w.tasks).filter(x=>isShared(x)||x.creatorId===w.me.id);
+  const searchableTasks=liveTasks(w.tasks).filter(x=>isShared(x)||x.creatorId===w.me.id);
   const matched=query.trim()?searchableTasks.filter(x=>taskSearch(x,query,w)).slice(0,5):[];const matchedEvents=query.trim()?w.events.filter(p=>matchText(`${p.title} ${p.location} ${p.description}`).includes(matchText(query))).slice(0,2):[];
   function dispatch(action:()=>void){setPopup(null);setQuery("");action();}
   function accountUpdate(next:{lang?:Lang;theme?:"light"|"dark"}){void run("profile",{name:w.me.name,bio:w.me.bio,title:w.me.title,prefs:{...w.me.prefs,...next}},false);setPopup(null);}

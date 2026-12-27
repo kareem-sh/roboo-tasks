@@ -13,7 +13,7 @@ export async function notify(client: Db, config: Settings, kind: NoticeKind, ids
   const active = await client.select().from(users).where(and(inArray(users.id, targets), eq(users.active, true), isNull(users.deletedAt)));
   const rows = active.flatMap(user => {
     if (!(user.prefs.notices?.[kind] ?? config.notices[kind] ?? true)) return [];
-    const canSee = !options.task || user.role === "admin" || (permitted(user, "view") && (config.visibility === "all" || related(user, options.task)));
+    const canSee = !options.task || user.role === "admin" || (permitted(user, "view") && related(user, options.task));
     if (!canSee && !options.allowDetached) return [];
     return [{ userId: user.id, kind, label: canSee ? label : "", href: canSee ? href : "", dedupe }];
   });

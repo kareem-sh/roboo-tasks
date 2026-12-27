@@ -3,7 +3,7 @@ import { assignments, comments, subtasks, tags, tasks, taskTags, timeEntries, ty
 import type { Actor, Db, Tx } from "./auth";
 import { loadTask, taskScope } from "./data";
 import { AppError, conflict, deny, notFound } from "./http";
-import { canDelete, canEdit, canProgress, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
+import { canDelete, canEdit, canProgress, getDay, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
 import { notify } from "./notices";
 
 export const capSeconds = 12 * 3600;
@@ -31,6 +31,9 @@ export async function checkLinks(client: Db, draft: Pick<TaskDraft, "typeId" | "
 }
 const taskFields = (d: TaskDraft) => ({ title: d.title, typeId: d.typeId,
   status: d.status, priority: d.priority, startDate: d.startDate, dueDate: d.dueDate, progress: d.progress });
+/** Flips the completion timestamp in step with the status, so the monthly archiver knows when it finished. */
+const completedStamp = (prev: Status, next: Status) =>
+  next === "completed" ? (prev === "completed" ? {} : { completedAt: new Date() }) : prev === "completed" ? { completedAt: null } : {};
 /** The members a task is shared with. An empty list keeps the task private to its owner. */
 export type Ownership = { assignees: string[] };
 async function recordAssignments(tx: Tx, taskId: string, ids: string[]) {
@@ -48,7 +51,9 @@ async function createSubtasks(tx: Tx, config: Settings, task: { id: string; titl
 }
 /** Creates a task. It stays a personal draft (hidden from everyone else) until the owner assigns it to the team. */
 export async function insertTask(tx: Tx, config: Settings, draft: TaskDraft, creatorId: string | null, owner: Ownership = { assignees: [] }) {
-  const [task] = await tx.insert(tasks).values({ ...taskFields(draft), creatorId, publishedAt: owner.assignees.length ? new Date() : null }).returning();
+  // A task created without a start date starts on the day it was created.
+  const [task] = await tx.insert(tasks).values({ ...taskFields({ ...draft, startDate: draft.startDate ?? getDay(new Date(), config.timezone) }),
+    creatorId, publishedAt: owner.assignees.length ? new Date() : null, ...completedStamp("new", draft.status) }).returning();
   const recipients = { ...task, assignees: owner.assignees };
   await recordAssignments(tx, task.id, owner.assignees);
   await recordTags(tx, task.id, draft.tagIds);
@@ -78,7 +83,9 @@ export async function saveTask(tx: Tx, actor: Actor, config: Settings, id: strin
   // Reshuffling an already-shared task is an assignment action; choosing who gets a new draft is not.
   if (changed && prev.publishedAt && !permitted(actor, "assign")) deny();
   const publishing = !!owner && !prev.publishedAt && owner.assignees.length > 0;
-  const row = await revise(tx, prev.id, revision!, { ...taskFields(draft), ...(publishing ? { publishedAt: new Date() } : {}) });
+  const row = await revise(tx, prev.id, revision!, { ...taskFields(draft), ...(publishing ? { publishedAt: new Date() } : {}), ...completedStamp(prev.status, draft.status) });
+  // When the overall progress is set from the editor, every member's personal figure follows it.
+  if (draft.progress !== prev.progress) await tx.update(assignments).set({ progress: draft.progress }).where(eq(assignments.taskId, row.id));
   if (changed) {
     await recordAssignments(tx, row.id, owner!.assignees);
     for (const userId of prev.assignees.filter(id => !owner!.assignees.includes(id))) await stopTimers(tx, { taskId: row.id, userId });
@@ -126,8 +133,33 @@ async function completion(tx: Tx, config: Settings, actor: Actor, task: { id: st
 export async function setProgress(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, status: Status, progress: number) {
   const task = await loadTask(actor, config, id, tx);
   if (!canProgress(actor, task)) deny();
-  const row = await revise(tx, id, revision, { status, progress });
+  // On a shared task every assignee keeps their own progress figure; the overall one is their average.
+  const personal = !canEdit(actor, task) && task.assignees.includes(actor.id);
+  if (personal) {
+    await tx.update(assignments).set({ progress }).where(and(eq(assignments.taskId, id), eq(assignments.userId, actor.id)));
+    const rows = await tx.select({ progress: assignments.progress }).from(assignments).where(eq(assignments.taskId, id));
+    const values = rows.map(r => r.progress ?? task.progress);
+    const overall = values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : progress;
+    const row = await revise(tx, id, revision, { status, progress: overall, ...completedStamp(task.status, status) });
+    if (task.status !== "completed" && status === "completed") await completion(tx, config, actor, { ...row, assignees: task.assignees, subAssignees: task.subAssignees });
+    return;
+  }
+  const row = await revise(tx, id, revision, { status, progress, ...completedStamp(task.status, status) });
+  // Only when the overall figure actually changes do the personal ones follow it; a bare status flip keeps them.
+  if (progress !== task.progress) await tx.update(assignments).set({ progress }).where(eq(assignments.taskId, id));
   if (task.status !== "completed" && status === "completed") await completion(tx, config, actor, { ...row, assignees: task.assignees, subAssignees: task.subAssignees });
+}
+/** Moves a completed task into the archive (or back out of it) so it stays reachable without cluttering the board. */
+export async function taskArchive(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, archive: boolean) {
+  const task = await loadTask(actor, config, id, tx, true);
+  if (task.deletedAt || !canEdit(actor, task)) deny();
+  if (archive) {
+    if (task.archivedAt) return;
+    if (task.status !== "completed") throw new AppError(422, "الأرشفة متاحة للمهام المنجزة فقط.", "Only completed tasks can be archived.");
+    await revise(tx, id, revision, { archivedAt: new Date() });
+    return;
+  }
+  if (task.archivedAt) await revise(tx, id, revision, { archivedAt: null });
 }
 export async function taskLifecycle(tx: Tx, actor: Actor, config: Settings, id: string, revision: number, operation: "trash" | "restore" | "purge", confirmed?: boolean) {
   const task = await loadTask(actor, config, id, tx, operation === "restore" || operation === "purge");
@@ -172,7 +204,7 @@ export async function dropTask(tx: Tx, actor: Actor, config: Settings, payload: 
   } else if (mode === "status" && to !== "all" && to !== task.status) {
     await setProgress(tx, actor, config, id, revision, to as Status, task.progress);
   }
-  const scope = and(taskScope(actor, config), isNull(tasks.deletedAt), isNotNull(tasks.publishedAt),
+  const scope = and(taskScope(actor, config), isNull(tasks.deletedAt), isNull(tasks.archivedAt), isNotNull(tasks.publishedAt),
     to === "all" ? undefined : mode === "people" ? sql`exists (select 1 from ${assignments} where ${assignments.taskId} = ${tasks.id} and ${assignments.userId} = ${to})` : eq(tasks.status, to as Status));
   const available = (await tx.select({ id: tasks.id }).from(tasks).where(scope).orderBy(desc(tasks.createdAt), desc(tasks.id))).map(x => x.id);
   if (!available.includes(id)) return;

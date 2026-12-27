@@ -22,7 +22,7 @@ export async function maintain() {
   await initialize();
   const result = await db.transaction(async tx => {
     const result = await tx.execute<{ locked: boolean }>(sql`select pg_try_advisory_xact_lock(221936, 2) as locked`);
-    if (!result.rows[0]?.locked) return { trash: 0, timers: 0, skipped: true };
+    if (!result.rows[0]?.locked) return { trash: 0, timers: 0, archived: 0, skipped: true };
     const now = new Date(); const config = await getSettings(tx); const day = getDay(now, config.timezone);
     const people = await tx.select().from(users).where(and(eq(users.active, true), isNull(users.deletedAt)));
     const active = new Map(people.map(u => [u.id, u]));
@@ -51,10 +51,14 @@ export async function maintain() {
     }
     const cutoff = new Date(now.getTime() - config.retention * 86400000);
     const trash = await tx.delete(tasks).where(and(isNotNull(tasks.deletedAt), lt(tasks.deletedAt, cutoff))).returning({ id: tasks.id });
+    // Completed tasks rest in the archive once their month is over; they stay reachable from the archive page.
+    const archived = await tx.update(tasks).set({ archivedAt: now })
+      .where(and(eq(tasks.status, "completed"), isNull(tasks.deletedAt), isNull(tasks.archivedAt), isNotNull(tasks.completedAt), lt(tasks.completedAt, new Date(`${day.slice(0, 7)}-01T00:00:00Z`))))
+      .returning({ id: tasks.id });
     const timers = await stopTimers(tx, { stale: true });
     await tx.delete(sessions).where(lt(sessions.expires, now));
     await tx.delete(loginAttempts).where(lt(loginAttempts.since, new Date(now.getTime() - 86400000)));
-    return { trash: trash.length, timers: timers.length };
+    return { trash: trash.length, timers: timers.length, archived: archived.length };
   });
   return { ...result, pushes: await flushPush() };
 }

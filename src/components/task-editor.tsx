@@ -25,7 +25,7 @@ export function OwnershipPicker({ value, onChange }: { value: Ownership; onChang
 }
 function initialDraft(w:ReturnType<typeof useWork>["w"],config:TaskEditorConfig):TaskFormValues {
   const task=config.task;
-  return { title:task?.title ?? "", typeId:task?.typeId ?? "", status:task?.status ?? "new", priority:task?.priority ?? "medium", startDate:task?.startDate ?? null, dueDate:task?.dueDate ?? w.today, progress:task?.progress ?? 0, tagIds:task?.tagIds ?? [], subtasks:[],
+  return { title:task?.title ?? "", typeId:task?.typeId ?? "", status:task?.status ?? "new", priority:task?.priority ?? "medium", startDate:task?.startDate ?? w.today, dueDate:task?.dueDate ?? w.today, progress:task?.progress ?? 0, tagIds:task?.tagIds ?? [], subtasks:[],
     owner: { assignees: task?.publishedAt ? task.assignees : [] }, ...config.draft } as TaskFormValues;
 }
 export default function TaskEditor({ config,close }: {config:TaskEditorConfig;close:()=>void}) {
@@ -63,7 +63,7 @@ export default function TaskEditor({ config,close }: {config:TaskEditorConfig;cl
           {/* Every new task starts as "new"; the status is changed later from the task or the board. */}
           {task && <Field label={t("الحالة", "Status")}><select value={value.status} onChange={e=>set("status",e.target.value as TaskFormValues["status"])}>{statuses.map(s=><option value={s} key={s}>{t(...statusLabels[s])}</option>)}</select></Field>}
           <Field label={t("الأولوية", "Priority")}><select value={value.priority} onChange={e=>set("priority",e.target.value as TaskFormValues["priority"])}>{priorities.map(s=><option value={s} key={s}>{t(...priorityLabels[s])}</option>)}</select></Field>
-          <Field label={t("تاريخ البداية", "Start date")}><input type="date" value={value.startDate??""} onChange={e=>set("startDate",e.target.value||null)}/></Field>
+          <Field label={t("تاريخ البداية", "Start date")} hint={t("يُعتمد تاريخ إنشاء المهمة تلقائياً إذا تُرك فارغاً.", "Defaults to the date the task is created.")}><input type="date" value={value.startDate??""} onChange={e=>set("startDate",e.target.value||null)}/></Field>
           <Field label={t("الإنجاز (%)", "Progress (%)")}><input type="number" min={0} max={100} value={value.progress} onChange={e=>set("progress",Number(e.target.value))}/></Field>
         </div>
         {!!w.tags.length && <div className="field"><span>{t("الوسوم", "Tags")}</span><div className="checkbox-tags">{w.tags.map(tag=><label key={tag.id}><input type="checkbox" checked={value.tagIds.includes(tag.id)} onChange={e=>set("tagIds",e.target.checked?[...value.tagIds,tag.id]:value.tagIds.filter(x=>x!==tag.id))}/><TaxPill item={tag} lang={lang}/></label>)}</div></div>}
