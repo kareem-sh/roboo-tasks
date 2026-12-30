@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { ListChecks, Plus, Trash2, UsersRound } from "lucide-react";
 import { priorities, priorityLabels, statuses, statusLabels, type SubDraft } from "@/lib/model";
 import { type Ownership, type TaskEditorConfig, type TaskFormValues, uploadFiles, useWork } from "./context";
-import { Button, Field, FileInput, FooterActions, IconButton, localizedName, Modal, Picker, TaxPill } from "./ui";
+import { Button, DayPicker, Field, FileInput, FooterActions, IconButton, localizedName, Modal, Picker, TaxPill } from "./ui";
 
 export function SubDrafts({ values, onChange, people = false }: { values: SubDraft[]; onChange: (rows:SubDraft[]) => void; people?: boolean }) {
   const { w,t }=useWork(); const who=w.people.filter(p=>p.active);
@@ -25,7 +25,7 @@ export function OwnershipPicker({ value, onChange }: { value: Ownership; onChang
 }
 function initialDraft(w:ReturnType<typeof useWork>["w"],config:TaskEditorConfig):TaskFormValues {
   const task=config.task;
-  return { title:task?.title ?? "", typeId:task?.typeId ?? "", status:task?.status ?? "new", priority:task?.priority ?? "medium", startDate:task?.startDate ?? w.today, dueDate:task?.dueDate ?? w.today, progress:task?.progress ?? 0, tagIds:task?.tagIds ?? [], subtasks:[],
+  return { title:task?.title ?? "", typeId:task?.typeId ?? "", status:task?.status ?? "new", priority:task?.priority ?? "medium", startDate:task?.startDate ?? null, dueDate:task?.dueDate ?? w.today, progress:task?.progress ?? 0, extraDays: config.cloned ? [] : (task?.extraDays ?? []), tagIds:task?.tagIds ?? [], subtasks:[],
     owner: { assignees: task?.publishedAt ? task.assignees : [] }, ...config.draft } as TaskFormValues;
 }
 export default function TaskEditor({ config,close }: {config:TaskEditorConfig;close:()=>void}) {
@@ -41,7 +41,7 @@ export default function TaskEditor({ config,close }: {config:TaskEditorConfig;cl
     if(files.length>5 || files.some(f=>f.size>8*1024*1024)) {setWarning(t("يمكن رفع 5 مرفقات كحد أقصى، حجم كل منها حتى 8 ميغابايت.", "Upload up to five attachments, at most 8 MB each."));return;}
     setSaving(true);
     try {
-      const draft = { title:value.title, typeId:value.typeId, status:value.status, priority:value.priority, startDate:value.startDate, dueDate:value.dueDate, progress:value.progress, tagIds:value.tagIds, subtasks:value.subtasks };
+      const draft = { title:value.title, typeId:value.typeId, status:value.status, priority:value.priority, startDate:value.startDate, dueDate:value.dueDate, extraDays:value.extraDays ?? [], progress:value.progress, tagIds:value.tagIds, subtasks:value.subtasks };
       const result=await run<{id:string}>("saveTask",{id:task?.id,revision:task?.revision,draft, owner: locked ? undefined : share},false);
       if(!result) return;
       let uploadFailed=false;
@@ -57,13 +57,14 @@ export default function TaskEditor({ config,close }: {config:TaskEditorConfig;cl
         <Field label={t("نوع المهمة", "Task type")} required><select required value={value.typeId} onChange={e=>set("typeId",e.target.value)}><option value="">{t("اختر النوع", "Choose a type")}</option>{w.types.map(type=><option key={type.id} value={type.id}>{localizedName(type,lang)}</option>)}</select></Field>
         <Field label={t("موعد التسليم", "Due date")} required><input type="date" required value={value.dueDate} min={value.startDate??undefined} onChange={e=>set("dueDate",e.target.value)}/></Field>
       </div>
+      <DayPicker label={t("أيام التنفيذ المحددة", "Specific execution days")} hint={t("أضف أياماً محددة تظهر فيها المهمة في التقويم بالإضافة إلى يوم التسليم — مثلاً 14 و15 و28 من الشهر. اتركها فارغة فتظهر المهمة يوم التسليم فقط.", "Add specific days the task appears on in the calendar, in addition to its due day — e.g. the 14th, 15th and 28th of the month. Leave empty and the task appears on its due day only.")} addLabel={t("إضافة يوم", "Add day")} removeLabel={t("إزالة اليوم", "Remove day")} lang={lang} value={value.extraDays ?? []} onChange={extraDays => set("extraDays", extraDays)} />
       {!locked && <div className="share-box"><span className="share-icon"><UsersRound size={17}/></span><OwnershipPicker value={share} onChange={owner=>set("owner",owner)}/></div>}
       <details className="form-disclosure"><summary><ListChecks size={17}/>{t("تفاصيل إضافية", "Additional details")}<span className="disclosure-hint">{t("اختيارية", "Optional")}</span></summary><div className="stack disclosure-body">
         <div className="form-grid">
           {/* Every new task starts as "new"; the status is changed later from the task or the board. */}
           {task && <Field label={t("الحالة", "Status")}><select value={value.status} onChange={e=>set("status",e.target.value as TaskFormValues["status"])}>{statuses.map(s=><option value={s} key={s}>{t(...statusLabels[s])}</option>)}</select></Field>}
           <Field label={t("الأولوية", "Priority")}><select value={value.priority} onChange={e=>set("priority",e.target.value as TaskFormValues["priority"])}>{priorities.map(s=><option value={s} key={s}>{t(...priorityLabels[s])}</option>)}</select></Field>
-          <Field label={t("تاريخ البداية", "Start date")} hint={t("يُعتمد تاريخ إنشاء المهمة تلقائياً إذا تُرك فارغاً.", "Defaults to the date the task is created.")}><input type="date" value={value.startDate??""} onChange={e=>set("startDate",e.target.value||null)}/></Field>
+          <Field label={t("تاريخ البداية", "Start date")} hint={t("اختياري — يظهر في تفاصيل المهمة وبطاقتها. ولاختيار أيام محددة تظهر فيها المهمة في التقويم استخدم حقل «أيام التنفيذ المحددة» في الأعلى.", "Optional — shown in the task details and card. To pick specific days the task appears on in the calendar, use “Specific execution days” above.")}><input type="date" value={value.startDate??""} onChange={e=>set("startDate",e.target.value||null)}/></Field>
           <Field label={t("الإنجاز (%)", "Progress (%)")}><input type="number" min={0} max={100} value={value.progress} onChange={e=>set("progress",Number(e.target.value))}/></Field>
         </div>
         {!!w.tags.length && <div className="field"><span>{t("الوسوم", "Tags")}</span><div className="checkbox-tags">{w.tags.map(tag=><label key={tag.id}><input type="checkbox" checked={value.tagIds.includes(tag.id)} onChange={e=>set("tagIds",e.target.checked?[...value.tagIds,tag.id]:value.tagIds.filter(x=>x!==tag.id))}/><TaxPill item={tag} lang={lang}/></label>)}</div></div>}

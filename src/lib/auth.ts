@@ -1,8 +1,9 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { and, count, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { loginAttempts, sessions, settings, subscriptions, types, users } from "@/db/schema";
+import { loginAttempts, passwordResets, sessions, settings, subscriptions, types, users } from "@/db/schema";
+import { sendResetEmail } from "./mail";
 import { AppError } from "./http";
 import { defaultSettings } from "./model";
 import { seedDemo, starterTypes } from "./demo";
@@ -111,8 +112,8 @@ export async function signIn(login: string, password: string, req: Request) {
   await limit("login:global", 400);
   const key = `login:${digest(name)}`;
   await limit(key, 12);
-  const [user] = await db.select().from(users).where(and(eq(users.username, name), eq(users.active, true), isNull(users.deletedAt))).limit(1);
-  if (!(await checkPassword(password, user?.password)) || !user) throw new AppError(401, "اسم المستخدم أو كلمة المرور غير صحيحة.", "The username or password is incorrect.");
+  const [user] = await db.select().from(users).where(and(eq(users.active, true), isNull(users.deletedAt), or(eq(users.username, name), sql`lower(${users.email}) = ${name}`))).limit(1);
+  if (!(await checkPassword(password, user?.password)) || !user) throw new AppError(401, "اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.", "The username, email, or password is incorrect.");
   await db.delete(loginAttempts).where(eq(loginAttempts.key, key));
   await openSession(user, req);
   return user;
@@ -121,4 +122,33 @@ export async function requireActor() {
   const actor = await actorFromSession();
   if (!actor) throw new AppError(401, "يرجى تسجيل الدخول أولاً.", "Please sign in first.");
   return actor;
+}
+/** Starts a password reset: stores a one-hour hashed token and emails the link (or prints it to the server console when SMTP is not configured). Resolves the same way whether or not the email exists, so account existence is not revealed. */
+export async function requestPasswordReset(emailRaw: string, req: Request) {
+  const email = emailRaw.normalize("NFC").trim().toLowerCase();
+  const since = new Date(Date.now() - 15 * 60 * 1000);
+  const key = `forgot:${digest(email)}`;
+  const [attempt] = await db.insert(loginAttempts).values({ key, count: 1 }).onConflictDoUpdate({ target: loginAttempts.key, set: {
+    count: sql`case when ${loginAttempts.since} < ${since.toISOString()}::timestamptz then 1 else ${loginAttempts.count} + 1 end`,
+    since: sql`case when ${loginAttempts.since} < ${since.toISOString()}::timestamptz then now() else ${loginAttempts.since} end`,
+  } }).returning({ count: loginAttempts.count });
+  if (attempt.count > 5) throw new AppError(429, "محاولات كثيرة. حاول بعد 15 دقيقة.", "Too many attempts. Retry in 15 minutes.");
+  const [user] = await db.select().from(users).where(and(eq(users.email, email), eq(users.active, true), isNull(users.deletedAt))).limit(1);
+  if (!user) return;
+  const token = randomBytes(32).toString("hex");
+  await db.delete(passwordResets).where(eq(passwordResets.userId, user.id));
+  await db.insert(passwordResets).values({ tokenHash: digest(token), userId: user.id, expires: new Date(Date.now() + 3600_000) });
+  await sendResetEmail(email, `${new URL(req.url).origin}/reset-password?token=${token}`);
+}
+export async function resetPassword(token: string, newPassword: string) {
+  const [row] = await db.select().from(passwordResets).where(eq(passwordResets.tokenHash, digest(token))).limit(1);
+  if (!row || row.expires < new Date()) {
+    if (row) await db.delete(passwordResets).where(eq(passwordResets.tokenHash, row.tokenHash));
+    throw new AppError(422, "رابط استعادة كلمة المرور غير صالح أو منتهٍ. اطلب رابطاً جديداً من صفحة تسجيل الدخول.", "This password-reset link is invalid or has expired. Request a new one from the sign-in page.");
+  }
+  await db.transaction(async tx => {
+    await tx.update(users).set({ password: await hashPassword(newPassword) }).where(eq(users.id, row.userId));
+    await tx.delete(passwordResets).where(eq(passwordResets.userId, row.userId));
+    await tx.delete(sessions).where(eq(sessions.userId, row.userId));
+  });
 }

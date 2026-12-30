@@ -29,6 +29,48 @@
       "when": 1798299487588,
       "tag": "0003_archive_and_personal_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0004_schedules_and_event_range",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798400100000,
+      "tag": "0005_assignment_curriculum",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798552828185,
+      "tag": "0006_centres_all_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798553973839,
+      "tag": "0007_single_day_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798554430027,
+      "tag": "0008_extra_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798564465751,
+      "tag": "0009_email_and_password_resets",
+      "breakpoints": true
     }
   ]
 }

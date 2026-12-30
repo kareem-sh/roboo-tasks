@@ -33,11 +33,35 @@ export const noticeLabels = {
 } as const;
 export type NoticeKind = keyof typeof noticeLabels;
 export type NoticePrefs = Partial<Record<NoticeKind, boolean>>;
-export type Prefs = { lang: Lang | null; theme: Theme | null; notices: NoticePrefs; reminderHours: number[] | null; push: boolean };
+export type CalendarScope = "all" | "mine" | "events";
+export type CalendarPrefs = {
+  /** Selected people ids. `null` keeps the default view: every member for admins, only me for members. */
+  people: string[] | null;
+  /** Selected type ids. An empty list means every type. */
+  types: string[];
+  scope: CalendarScope;
+  search: string;
+  /** Diagonal hatch over days before today. */
+  highlightPast: boolean;
+  /** Members: also show tasks of people an admin linked them to. Off by default; saved on the account. */
+  showLinked: boolean;
+  /** Days the member marked, mapped to the tint colour chosen for each day. */
+  marked: Record<string, string>;
+};
+/** Preset tints offered for marked days; rendered lightened so the grid stays calm. */
+export const markColors = ["#38bdf8", "#fbbf24", "#4ade80", "#f472b6", "#a78bfa", "#fb923c", "#2dd4bf", "#f87171"] as const;
+export const defaultMarkColor: string = markColors[0];
+export const defaultCalendarPrefs: CalendarPrefs = { people: null, types: [], scope: "all", search: "", highlightPast: true, showLinked: false, marked: {} };
+export type Prefs = { lang: Lang | null; theme: Theme | null; notices: NoticePrefs; reminderHours: number[] | null; push: boolean; calendar?: CalendarPrefs };
 export const defaultPrefs: Prefs = { lang: null, theme: null, notices: {}, reminderHours: null, push: false };
-export type Settings = { demoSeed?: boolean; orgName: string; logo: string | null; accent: string; lang: Lang; theme: Theme; timezone: string; visibility: "all" | "related"; retention: number; reminderHours: number[]; notices: NoticePrefs };
-export const defaultSettings: Settings = { orgName: "Roboo", logo: null, accent: "#5948e9", lang: "ar", theme: "light", timezone: "Asia/Amman", visibility: "all", retention: 30, reminderHours: [24, 2], notices: {} };
-export type Person = { id: string; name: string; username: string; title: string; avatar: string | null; role: "admin" | "member"; active: boolean; primary: boolean; permissions?: Permissions };
+/** The coloured frame around a task card: its width and one colour per priority. */
+export type CardFrame = { width: number; colors: Record<Priority, string>; titleSize: number };
+export const defaultCardFrame: CardFrame = { width: 3, colors: { low: "#8494ad", medium: "#277acc", high: "#e07b24", urgent: "#d63b4a" }, titleSize: 17 };
+export type Settings = { demoSeed?: boolean; orgName: string; logo: string | null; accent: string; lang: Lang; theme: Theme; timezone: string; visibility: "all" | "related"; retention: number; reminderHours: number[]; notices: NoticePrefs; cardFrame?: CardFrame };
+export const defaultSettings: Settings = { orgName: "Roboo", logo: null, accent: "#5948e9", lang: "ar", theme: "light", timezone: "Asia/Amman", visibility: "all", retention: 30, reminderHours: [24, 2], notices: {}, cardFrame: defaultCardFrame };
+/** Colour used to highlight a destination name (status column) in move confirmations. */
+export const statusColors: Record<Status, string> = { new: "#5b6b82", in_progress: "#277acc", review: "#d9930d", completed: "#168650" };
+export type Person = { id: string; name: string; username: string; email: string | null; title: string; avatar: string | null; role: "admin" | "member"; active: boolean; primary: boolean; permissions?: Permissions; calendarFollow?: string[] };
 export type Me = Person & { permissions: Permissions; prefs: Prefs; bio: string; pins: string[]; board: Record<string, string[]> };
 export type Taxon = { id: string; name: string; nameEn: string; color: string };
 /** Read-only project record, kept so older data and backups stay intact. */
@@ -46,7 +70,7 @@ export type SubDraft = { title: string; description: string; assigneeId: string 
 export type Subtask = SubDraft & { id: string; done: boolean };
 export type TaskDraft = {
   title: string; typeId: string;
-  status: Status; priority: Priority; startDate: string | null; dueDate: string; progress: number; tagIds: string[];
+  status: Status; priority: Priority; startDate: string | null; dueDate: string; extraDays: string[]; progress: number; tagIds: string[];
   subtasks: SubDraft[];
 };
 export type Task = Omit<TaskDraft, "subtasks"> & {
@@ -58,10 +82,19 @@ export type Asset = { id: string; name: string; mime: string; size: number; comm
 export type Comment = { id: string; authorId: string | null; text: string; createdAt: string };
 export type TimeEntry = { id: string; userId: string; seconds: number; startedAt: string | null; createdAt: string };
 export type TaskDetail = { task: Task; subtasks: Subtask[]; comments: Comment[]; assets: Asset[]; time: TimeEntry[] };
-export type TeamEvent = { id: string; title: string; date: string; time: string; location: string; description: string; participants: string[]; typeId: string | null; projectId: string | null; creatorId: string | null; color: string };
+export type TeamEvent = { id: string; title: string; date: string; endDate: string | null; extraDays: string[]; time: string; location: string; description: string; participants: string[]; typeId: string | null; projectId: string | null; creatorId: string | null; color: string };
+/** Trainer-distribution tables (schools, centres, future tabs such as universities). Days use JS numbering: 0=Sunday … 6=Saturday. */
+export type ScheduleGroup = { id: string; name: string; days: number[]; sort: number };
+export type SchedulePlace = { id: string; groupId: string; name: string; logo: string | null; sort: number };
+export type ScheduleTrainer = { id: string; name: string };
+export type ScheduleAssignment = { id: string; placeId: string; day: number; classes: string; curriculum: string; trainerIds: string[]; sort: number };
+export type ScheduleData = { groups: ScheduleGroup[]; places: SchedulePlace[]; trainers: ScheduleTrainer[]; assignments: ScheduleAssignment[] };
+export const weekdayNamesAr = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"] as const;
+export const weekdayNamesEn = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 export type Notice = { id: string; kind: NoticeKind; label: string; href: string; readAt: string | null; createdAt: string };
 export type Workspace = {
-  me: Me; people: Person[]; tasks: Task[]; types: Taxon[]; tags: Taxon[]; events: TeamEvent[]; notices: Notice[];
+  me: Me; people: Person[]; tasks: Task[]; calendarTasks: Task[]; types: Taxon[]; tags: Taxon[]; events: TeamEvent[]; notices: Notice[];
+  schedules: ScheduleData;
   settings: Settings; timeByPerson: { taskId: string; userId: string; seconds: number }[];
   today: string; pushKey: string | null; demo: boolean;
 };

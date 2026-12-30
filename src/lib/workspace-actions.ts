@@ -2,7 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { assets, notices, users } from "@/db/schema";
-import { adminOnly, profile, removeAccount, removeEvent, removeTaxon, saveAccount, saveEvent, saveSettings, saveTaxon, setPush } from "./admin-service";
+import { adminOnly, profile, removeAccount, removeEvent, removeTaxon, saveAccount, saveEvent, saveSettings, saveTaxon, setCalendarPrefs, setPush } from "./admin-service";
+import { importSchedules, moveSchedulePlace, removeScheduleAssignment, removeScheduleGroup, removeSchedulePlace, removeScheduleTrainer, resetSchedules, saveScheduleAssignment, saveScheduleGroup, saveSchedulePlace, saveScheduleTrainer } from "./schedule-service";
 import { getSettings, type Actor } from "./auth";
 import { loadTask } from "./data";
 import { deny, notFound } from "./http";
@@ -70,6 +71,18 @@ export async function act(actor: Actor, action: string, input: unknown) {
       case "noticeRead": { const a = z.object({ id: v.id.optional() }).parse(input); await tx.update(notices).set({ readAt: new Date() }).where(and(eq(notices.userId, actor.id), a.id ? eq(notices.id, a.id) : isNull(notices.readAt))); break; }
       case "push": await setPush(tx, actor, v.pushDraft.nullable().parse(input)); break;
       case "importTasks": return importTasks(tx, actor, config, v.importDraft.parse(input));
+      case "calendarPrefs": { const a = v.calendarPrefs.parse(input); await setCalendarPrefs(tx, actor, a); break; }
+      case "saveScheduleGroup": return saveScheduleGroup(tx, actor, v.scheduleGroupDraft.parse(input));
+      case "removeScheduleGroup": { const a = confirmed.parse(input); await removeScheduleGroup(tx, actor, a.id, a.confirmed); break; }
+      case "saveSchedulePlace": return saveSchedulePlace(tx, actor, v.schedulePlaceDraft.parse(input));
+      case "removeSchedulePlace": { const a = confirmed.parse(input); await removeSchedulePlace(tx, actor, a.id, a.confirmed); break; }
+      case "moveSchedulePlace": { const a = key.extend({ direction: z.union([z.literal(-1), z.literal(1)]) }).parse(input); await moveSchedulePlace(tx, actor, a.id, a.direction); break; }
+      case "saveScheduleTrainer": return saveScheduleTrainer(tx, actor, v.scheduleTrainerDraft.parse(input));
+      case "removeScheduleTrainer": { const a = confirmed.parse(input); await removeScheduleTrainer(tx, actor, a.id, a.confirmed); break; }
+      case "saveScheduleAssignment": return saveScheduleAssignment(tx, actor, v.scheduleAssignmentDraft.parse(input));
+      case "removeScheduleAssignment": { const a = confirmed.parse(input); await removeScheduleAssignment(tx, actor, a.id, a.confirmed); break; }
+      case "resetSchedules": { const a = z.object({ confirmed: z.literal(true) }).parse(input); await resetSchedules(tx, actor, a.confirmed); break; }
+      case "importSchedules": return importSchedules(tx, actor, v.scheduleImportDraft.parse(input));
       default: notFound();
     }
     return { ok: true };

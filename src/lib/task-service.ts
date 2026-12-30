@@ -3,7 +3,7 @@ import { assignments, comments, subtasks, tags, tasks, taskTags, timeEntries, ty
 import type { Actor, Db, Tx } from "./auth";
 import { loadTask, taskScope } from "./data";
 import { AppError, conflict, deny, notFound } from "./http";
-import { canDelete, canEdit, canProgress, getDay, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
+import { canDelete, canEdit, canProgress, moveDay, permitted, related, type Settings, type Status, type TaskDraft } from "./model";
 import { notify } from "./notices";
 
 export const capSeconds = 12 * 3600;
@@ -30,7 +30,7 @@ export async function checkLinks(client: Db, draft: Pick<TaskDraft, "typeId" | "
   if (!type.length || labels.length !== draft.tagIds.length) throw taskDataError();
 }
 const taskFields = (d: TaskDraft) => ({ title: d.title, typeId: d.typeId,
-  status: d.status, priority: d.priority, startDate: d.startDate, dueDate: d.dueDate, progress: d.progress });
+  status: d.status, priority: d.priority, startDate: d.startDate, dueDate: d.dueDate, extraDays: d.extraDays ?? [], progress: d.progress });
 /** Flips the completion timestamp in step with the status, so the monthly archiver knows when it finished. */
 const completedStamp = (prev: Status, next: Status) =>
   next === "completed" ? (prev === "completed" ? {} : { completedAt: new Date() }) : prev === "completed" ? { completedAt: null } : {};
@@ -51,8 +51,8 @@ async function createSubtasks(tx: Tx, config: Settings, task: { id: string; titl
 }
 /** Creates a task. It stays a personal draft (hidden from everyone else) until the owner assigns it to the team. */
 export async function insertTask(tx: Tx, config: Settings, draft: TaskDraft, creatorId: string | null, owner: Ownership = { assignees: [] }) {
-  // A task created without a start date starts on the day it was created.
-  const [task] = await tx.insert(tasks).values({ ...taskFields({ ...draft, startDate: draft.startDate ?? getDay(new Date(), config.timezone) }),
+  // A task created without a start date is single-day: no start is recorded, so the calendar shows it on its due day only.
+  const [task] = await tx.insert(tasks).values({ ...taskFields({ ...draft, startDate: draft.startDate }),
     creatorId, publishedAt: owner.assignees.length ? new Date() : null, ...completedStamp("new", draft.status) }).returning();
   const recipients = { ...task, assignees: owner.assignees };
   await recordAssignments(tx, task.id, owner.assignees);

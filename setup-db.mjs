@@ -111,16 +111,43 @@ async function applyMigrations(pool) {
   await pool.query("create schema if not exists drizzle");
   await pool.query("create table if not exists drizzle.__drizzle_migrations (id serial primary key, hash text not null, created_at bigint)");
   const list = migrations();
-  const done = Number((await pool.query("select count(*)::int as n from drizzle.__drizzle_migrations")).rows[0].n);
+  const recorded = (await pool.query("select hash from drizzle.__drizzle_migrations")).rows.map(r => r.hash);
+  const recordedSet = new Set(recorded);
   const tables = Number((await pool.query("select count(*)::int as n from pg_tables where schemaname='public' and tablename='roboo_users'")).rows[0].n);
   // الحالة الخطرة: الجداول موجودة لكن السجل فارغ => drizzle سيعيد تنفيذ الترحيل الأول ويفشل بصمت.
-  if (tables && !done) {
+  if (tables && !recorded.length) {
     log("[2/3] عُثر على جداول قديمة بلا سجل ترحيلات. أُصلح السجل لتفادي إعادة تنفيذ الترحيل الأول.");
     const first = list[0];
     await pool.query("insert into drizzle.__drizzle_migrations (hash, created_at) values ($1, $2)", [first.hash, first.when]);
+    recordedSet.add(first.hash);
   }
-  const applied = Number((await pool.query("select count(*)::int as n from drizzle.__drizzle_migrations")).rows[0].n);
-  const pending = list.slice(applied);
+  // إصلاح سجل غير متسق مع المخطط الفعلي: قد يُسجَّل ترحيل دون أن تهبط تغييراته (مثلاً عند مقاطعة
+  // drizzle-kit أو عند تبديل قاعدة البيانات)، فيتخطّى منطق «عدد السجلات» ترحيلات لم تُطبّق فعلياً
+  // ويفشل التالي عليها. نتحقق من أثر ترحيلي 0003 و0004 في المخطط، وكل جمل 0001 فأحدث idempotent
+  // (IF NOT EXISTS / IF EXISTS) فإعادة تشغيلها آمنة. إن غاب أثر 0003 ننسى سجلي 0003 و0004 معاً.
+  const byTag = tag => list.find(m => m.tag === tag);
+  const scheduleTables = byTag("0004_schedules_and_event_range") && recordedSet.has(byTag("0004_schedules_and_event_range").hash)
+    ? await pool.query("select to_regclass('public.roboo_schedule_assignments') as assignments, exists(select 1 from information_schema.columns where table_schema = 'public' and table_name = 'roboo_events' and column_name = 'end_date') as event_range")
+    : null;
+  if (scheduleTables && (!scheduleTables.rows[0].assignments || !scheduleTables.rows[0].event_range)) {
+    log("[2/3] وُجد سجل ترحيل 0003 دون جداول التوزيع فعلياً. أُعيد ضبط سجلّي 0003 و0004 لتطبيقهما من جديد.");
+    for (const tag of ["0004_schedules_and_event_range", "0005_assignment_curriculum"]) {
+      const step = byTag(tag);
+      if (step && recordedSet.has(step.hash)) { await pool.query("delete from drizzle.__drizzle_migrations where hash = $1", [step.hash]); recordedSet.delete(step.hash); }
+    }
+  } else {
+    const curriculum = byTag("0005_assignment_curriculum");
+    if (curriculum && recordedSet.has(curriculum.hash)) {
+      const probe = await pool.query("select exists(select 1 from information_schema.columns where table_schema = 'public' and table_name = 'roboo_schedule_assignments' and column_name = 'curriculum') as has_column");
+      if (!probe.rows[0].has_column) {
+        log("[2/3] وُجد سجل ترحيل 0004 دون عمود المنهاج فعلياً. أُعيد ضبط سجله لتطبيقه من جديد.");
+        await pool.query("delete from drizzle.__drizzle_migrations where hash = $1", [curriculum.hash]);
+        recordedSet.delete(curriculum.hash);
+      }
+    }
+  }
+  // الترحيلات المعلّقة تُحسب بالبصمة المسجلة لا بعدّاد السجلات، حتى لا تختل عند أي فجوة في السجل.
+  const pending = list.filter(step => !recordedSet.has(step.hash));
   if (!pending.length) { log("[2/3] كل الترحيلات مطبّقة مسبقاً."); return; }
   for (const step of pending) {
     log(`[2/3] تطبيق الترحيل: ${step.tag}`);

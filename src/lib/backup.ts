@@ -2,11 +2,11 @@ import { createHmac } from "node:crypto";
 import { getTableColumns, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { assets, assignments, comments, events, loginAttempts, notices, projects, sessions, settings, subscriptions, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
+import { assets, assignments, comments, events, loginAttempts, notices, projects, scheduleAssignments, scheduleGroups, schedulePlaces, scheduleTrainers, sessions, settings, subscriptions, subtasks, tags, tasks, taskTags, timeEntries, types, users } from "@/db/schema";
 import { fileType, maxFile } from "./file-service";
 import { AppError, safeEqual } from "./http";
 
-export const tables = { settings, users, types, tags, projects, tasks, assignments, taskTags, subtasks, comments, assets, timeEntries, events, notices };
+export const tables = { settings, users, types, tags, projects, tasks, assignments, taskTags, subtasks, comments, assets, timeEntries, events, scheduleGroups, schedulePlaces, scheduleTrainers, scheduleAssignments, notices };
 type TableName = keyof typeof tables;
 const keys = Object.keys(tables) as TableName[];
 const tasksTable = tables.tasks;
@@ -38,7 +38,7 @@ export async function exportBackup() {
     return output;
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
-const gone = new Set(["description", "notes", "responsibility", "seriesId", "occurrence", "archivedAt", "recurrence"]);
+const gone = new Set(["description", "notes", "responsibility", "seriesId", "occurrence", "recurrence"]);
 function cleanTasks(rows: unknown[], assigned: Set<unknown>) {
   return rows.map(original => {
     if (!original || typeof original !== "object" || Array.isArray(original)) throw fail();
@@ -47,6 +47,10 @@ function cleanTasks(rows: unknown[], assigned: Set<unknown>) {
     // Files from before personal drafts existed lack the column: keep every task that already had an
     // assignee shared, and turn the rest into the private draft it effectively was. An explicit null stays a draft.
     if (!("publishedAt" in row)) row.publishedAt = assigned.has(row.id) ? (typeof row.createdAt === "string" ? row.createdAt : new Date().toISOString()) : null;
+    // Backups from before completion tracking lack completedAt; mirror the migration backfill from updatedAt.
+    // A legacy archivedAt that is not a real timestamp is dropped rather than failing the restore.
+    if ("archivedAt" in row && row.archivedAt !== null && (typeof row.archivedAt !== "string" || Number.isNaN(Date.parse(row.archivedAt)))) delete row.archivedAt;
+    if (!("completedAt" in row)) row.completedAt = row.status === "completed" ? (typeof row.updatedAt === "string" ? row.updatedAt : null) : null;
     return row;
   });
 }
@@ -73,8 +77,13 @@ export async function restoreBackup(contents: string) {
       const row = original as Record<string, unknown>;
       const copy = Object.fromEntries(Object.entries(columns).map(([column, descriptor]) => {
         const value = row[column];
+        if (value === undefined && name === "events" && column === "endDate") return [column, null];
+        if (value === undefined && name === "scheduleAssignments" && column === "curriculum") return [column, ""];
+        if (value === undefined && name === "users" && column === "email") return [column, null];
+        if (value === undefined && (name === "tasks" || name === "events") && column === "extraDays") return [column, []];
         if (value === undefined) throw fail();
         if (descriptor.columnType === "PgTimestamp" && value !== null) { const d = new Date(String(value)); if (!Number.isFinite(d.getTime())) throw fail(); return [column, d]; }
+        if (column === "extraDays") return [column, Array.isArray(value) ? value.filter(x => typeof x === "string") : []];
         return [column, value];
       }));
       if (name === "assets") {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { Archive, BarChart3, Bell, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Command, Download, Eye, EyeOff, Globe2, LayoutDashboard, ListTodo, LockKeyhole, LogOut, Menu, Moon, Search, Settings2, Sparkles, Sun, Trash2, UserRound, UsersRound, X, type LucideIcon } from "lucide-react";
+import { Archive, BarChart3, Bell, CalendarDays, CalendarRange, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Command, Download, Eye, EyeOff, Globe2, LayoutDashboard, ListTodo, LockKeyhole, LogOut, Menu, Moon, Search, Settings2, Sparkles, Sun, Trash2, UserRound, UsersRound, X, type LucideIcon } from "lucide-react";
 import { liveTasks, permitted, type Entry, type Lang, type Task, type TeamEvent, type Workspace } from "@/lib/model";
 import { Team, SystemSettings } from "./admin";
 import { Calendar, EventDetails, EventEditor } from "./calendar-projects";
@@ -9,17 +9,17 @@ import { api, isShared, matchText, requestAction, taskSearch, translator, type E
 import Dashboard from "./dashboard";
 import { NoticeList, Notifications, Profile } from "./profile-notices";
 import Reports from "./reports";
+import ScheduleBoard from "./schedules";
 import TaskBoard, { ArchiveLibrary, TrashLibrary } from "./task-board";
 import TaskDrawer from "./task-drawer";
 import TaskEditor from "./task-editor";
 import { Arrow, Avatar, Brand, Button, IconButton, localizedName, TypeIcon } from "./ui";
 
 const sections: Record<Section,{label:[string,string];icon:LucideIcon;admin?:boolean}> = {
-  dashboard:{label:["لوحة التحكم", "Dashboard"],icon:LayoutDashboard,admin:true},tasks:{label:["المهام", "Tasks"],icon:ListTodo},calendar:{label:["التقويم", "Calendar"],icon:CalendarDays},
-  reports:{label:["التقارير", "Reports"],icon:BarChart3,admin:true},team:{label:["إدارة الفريق", "Team management"],icon:UsersRound,admin:true},trash:{label:["سلة المحذوفات", "Trash"],icon:Trash2,admin:true},
-  archive:{label:["أرشيف المنجز", "Completed archive"],icon:Archive},settings:{label:["الإعدادات", "Settings"],icon:Settings2,admin:true},notifications:{label:["الإشعارات", "Notifications"],icon:Bell},
+  dashboard:{label:["لوحة التحكم", "Dashboard"],icon:LayoutDashboard,admin:true},tasks:{label:["المهام", "Tasks"],icon:ListTodo},calendar:{label:["التقويم", "Calendar"],icon:CalendarDays},schedule:{label:["توزيع المدربين", "Trainer distribution"],icon:CalendarRange,admin:true},
+  reports:{label:["التقارير", "Reports"],icon:BarChart3,admin:true},team:{label:["إدارة الفريق", "Team management"],icon:UsersRound,admin:true},trash:{label:["سلة المحذوفات", "Trash"],icon:Trash2,admin:true},archive:{label:["أرشيف المنجز", "Completed archive"],icon:Archive},settings:{label:["الإعدادات", "Settings"],icon:Settings2,admin:true},notifications:{label:["الإشعارات", "Notifications"],icon:Bell},
 };
-const primary:Section[]=["dashboard","tasks","calendar"];
+const primary:Section[]=["dashboard","tasks","calendar","schedule"];
 const memberPrimary:Section[]=["tasks","archive","calendar"];
 const admin:Section[]=["reports","team","trash","archive","settings"];
 function homeSection(w:Workspace|null|undefined):Section {if(!w||w.me.role==="admin")return "dashboard";return permitted(w.me,"view")||permitted(w.me,"create")?"tasks":"calendar";}
@@ -62,7 +62,7 @@ export default function WorkspaceApp({initial}:{initial:Entry}) {
       <Sidebar open={mobile} active={visibleSection} close={()=>setMobile(false)}/>
       <div className="app-main"><Topbar active={visibleSection} openNav={()=>setMobile(true)} signOut={()=>void signOut()} />
         <main className="main-content" id="workspace-main" tabIndex={-1}>
-          {visibleSection==="dashboard"&&<Dashboard/>}{visibleSection==="tasks"&&<TaskBoard seed={tasksSeed.filters} key={tasksSeed.token}/>} {visibleSection==="calendar"&&<Calendar/>}
+          {visibleSection==="dashboard"&&<Dashboard/>}{visibleSection==="tasks"&&<TaskBoard seed={tasksSeed.filters} key={tasksSeed.token}/>} {visibleSection==="calendar"&&<Calendar/>} {visibleSection==="schedule"&&<ScheduleBoard/>}
           {visibleSection==="trash"&&<TrashLibrary key="trash"/>}{visibleSection==="archive"&&<ArchiveLibrary key="archive"/>}{visibleSection==="reports"&&<Reports/>}{visibleSection==="team"&&<Team/>}{visibleSection==="settings"&&<SystemSettings/>}{visibleSection==="notifications"&&<Notifications/>}
           <footer className="app-footer"><span><Sparkles size={13}/>{t("خطوات صغيرة، إنجازات كبيرة.", "Small steps, big achievements.")}</span><bdi>{w.settings.orgName} Workspace</bdi></footer>
         </main>
@@ -116,18 +116,21 @@ function Topbar({active,openNav,signOut}:{active:Section;openNav:()=>void;signOu
   </header>;
 }
 function Login({entry,signIn}:{entry:Entry;signIn:(w:Workspace)=>void}) {
-  const [lang,setLang]=useState<Lang>(entry.lang);const t=translator(lang);const [name,setName]=useState("");const [password,setPassword]=useState("");const [visible,setVisible]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState("");
+  const [lang,setLang]=useState<Lang>(entry.lang);const t=translator(lang);const [name,setName]=useState("");const [password,setPassword]=useState("");const [visible,setVisible]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [forgotOpen,setForgotOpen]=useState(false);const [forgotEmail,setForgotEmail]=useState("");const [forgotBusy,setForgotBusy]=useState(false);const [forgotSent,setForgotSent]=useState(false);
   async function enter(role?:"admin"|"member"){setBusy(true);setError("");try{signIn(await requestAction<Workspace>(lang,role?"demoLogin":"login",role??{username:name,password}));}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
   async function submit(e:FormEvent){e.preventDefault();await enter();}
+  async function forgot(e:FormEvent){e.preventDefault();setForgotBusy(true);setError("");try{await requestAction(lang,"forgotPassword",{email:forgotEmail});setForgotSent(true);}catch(err){setError((err as Error).message);}finally{setForgotBusy(false);}}
   const org=entry.brand?.orgName??"Roboo";
   return <main className="login" lang={lang} dir={lang==="ar"?"rtl":"ltr"}>
     <div className="login-main"><header><Brand name={org} logo={entry.brand?.logo} sub={t("مساحة عمل الفريق", "Team workspace")}/><Button variant="ghost" onClick={()=>setLang(lang==="ar"?"en":"ar")}><Globe2 size={17}/>{lang==="ar"?"English":"العربية"}</Button></header>
       <section className="login-form"><span className="login-icon"><LockKeyhole size={22}/></span><h1>{t("مرحباً بعودتك", "Welcome back")}</h1><p>{t("سجّل الدخول للوصول إلى مهامك ومهام فريقك.", "Sign in to access your tasks and your team’s work.")}</p>
         {(!entry.initialized||entry.issue)&&<div className="message message-error">{entry.issue?t("تعذّر الاتصال بقاعدة البيانات. تحقق من إعدادات الخادم والترحيلات.", "Could not reach the database. Check connection settings and migrations."):t("حسابات الإدارة غير مهيّأة بعد. راجع دليل التثبيت.", "Admin accounts are not configured yet. See the installation guide.")}</div>}
-        <form className="stack" onSubmit={submit}><label className="field"><span>{t("اسم المستخدم", "Username")}</span><div className="login-field"><UserRound size={17}/><input required name="username" autoComplete="username" dir="ltr" value={name} onChange={e=>setName(e.target.value)} placeholder={t("أدخل اسم المستخدم", "Enter username")}/></div></label>
+        <form className="stack" onSubmit={submit}><label className="field"><span>{t("اسم المستخدم أو البريد الإلكتروني", "Username or email")}</span><div className="login-field"><UserRound size={17}/><input required name="username" autoComplete="username" dir="ltr" value={name} onChange={e=>setName(e.target.value)} placeholder={t("أدخل اسم المستخدم", "Enter username")}/></div></label>
         <label className="field"><span>{t("كلمة المرور", "Password")}</span><div className="login-field"><LockKeyhole size={17}/><input required name="password" autoComplete="current-password" dir="ltr" type={visible?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••"/><IconButton icon={visible?EyeOff:Eye} label={visible?t("إخفاء كلمة المرور", "Hide password"):t("إظهار كلمة المرور", "Show password")} onClick={()=>setVisible(!visible)}/></div></label>
         {error&&<div className="message message-error" role="alert">{error}</div>}<Button className="login-submit" variant="primary" type="submit" busy={busy} disabled={!entry.initialized}>{t("تسجيل الدخول", "Sign in")}<Arrow lang={lang}/></Button></form>
-        <p className="login-help">{t("نسيت كلمة المرور؟ تواصل مع إدارة الفريق.", "Forgot your password? Contact a team admin.")}</p>
+        {forgotSent ? <p className="login-help">{t("إن وُجد حساب مرتبط بهذا البريد، فستصلك رسالة فيها رابط الاستعادة خلال دقائق. تحقق من البريد الوارد والرسائل غير المرغوبة.", "If an account uses this email, a reset link will arrive within minutes. Check your inbox and spam folder.")}</p>
+        : forgotOpen ? <form className="stack" onSubmit={forgot}><label className="field"><span>{t("البريد الإلكتروني المرتبط بحسابك", "Email linked to your account")}</span><input required type="email" dir="ltr" autoComplete="email" value={forgotEmail} onChange={e=>setForgotEmail(e.target.value)} placeholder="name@example.com" /></label><Button variant="primary" busy={forgotBusy}>{t("إرسال رابط الاستعادة", "Send reset link")}</Button></form>
+        : <p className="login-help">{t("نسيت كلمة المرور؟", "Forgot your password?")} <button type="button" className="text-link" onClick={()=>setForgotOpen(true)}>{t("استعدها ببريدك الإلكتروني", "Recover it with your email")}</button></p>}
         {entry.demo&&entry.initialized&&<div className="demo-signin"><Button onClick={()=>void enter("admin")} disabled={busy}>{t("معاينة كإدارة", "Preview as admin")}</Button><Button onClick={()=>void enter("member")} disabled={busy}>{t("معاينة كعضو", "Preview as member")}</Button></div>}
       </section><footer>{org} Workspace {entry.demo&&<a href="/downloads/Roboo-Task-System.zip" download><Download size={14}/>{t("ZIP الكود المصدري", "Source ZIP")}</a>}</footer>
     </div><aside className="login-visual" aria-hidden="true"><span className="visual-label"><Sparkles size={15}/> {org.toUpperCase()} WORKSPACE</span><img src="/images/roboo-hero.webp" alt="" onError={e=>{e.currentTarget.style.display="none";}}/><h2>{t("معاً نحو إنجاز أكبر", "Achieve more together")}</h2><p>{t("مهام الفريق ومواعيده، في مساحة واحدة واضحة.", "Your team’s tasks and schedule in one clear workspace.")}</p></aside>

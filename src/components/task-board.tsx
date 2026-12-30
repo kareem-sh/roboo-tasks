@@ -1,18 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
-import { Archive, ArrowDown, ArrowUp, ChevronDown, Clock3, Columns3, Eye, EyeOff, Filter, GripVertical, List, ListTodo, MessageSquare, PanelsTopLeft, Pencil, Pin, Plus, Rows3, Search, SlidersHorizontal, Trash2, UserRound, X } from "lucide-react";
-import { canEdit, canProgress, dayDistance, isOverdue, liveTasks, permitted, priorities, priorityLabels, related, statuses, statusLabels, type Person, type Status, type Task } from "@/lib/model";
+import { Archive, ArrowDown, ArrowUp, CalendarDays, ChevronDown, Clock3, Columns3, Eye, EyeOff, Filter, Flame, GripVertical, Hourglass, List, ListTodo, MessageSquare, PanelsTopLeft, Pencil, Pin, Plus, Rows3, Search, SlidersHorizontal, Trash2, UserRound, X } from "lucide-react";
+import { canEdit, canProgress, dayDistance, defaultCardFrame, isOverdue, liveTasks, permitted, priorities, priorityLabels, related, statusColors, statuses, statusLabels, type Person, type Status, type Task } from "@/lib/model";
 import { blankFilters, type Filters, isShared, taskSearch, useWork } from "./context";
-import { Avatar, AvatarGroup, Button, ConfirmDialog, DateInline, duration, Empty, Field, IconButton, localizedName, PageTitle, PinMark, PriorityPill, Progress, StatusPill, TaxPill, TypeIcon } from "./ui";
+import { Avatar, AvatarGroup, Button, DateInline, duration, Empty, Field, IconButton, localizedName, Modal, PageTitle, PinMark, PriorityPill, Progress, StatusPill, TaxPill, TypeIcon } from "./ui";
 
 type Mode = "people" | "status" | "table";
-type Layout = "columns" | "rows";
-/** Board preferences the user keeps across visits and sessions. */
-type BoardState = { filters?: Partial<Filters>; mode?: Mode; layout?: Layout; hideAll?: boolean; focus?: string | null };
 const names = { title: ["المهمة", "Task"], type: ["النوع", "Type"], people: ["المسؤولون", "Assignees"], status: ["الحالة", "Status"], priority: ["الأولوية", "Priority"], start: ["البداية", "Start"], due: ["التسليم", "Due"], time: ["الوقت", "Time"], progress: ["الإنجاز", "Progress"], tags: ["الوسوم", "Tags"] } as const;
 const defaultColumns = Object.keys(names) as (keyof typeof names)[];
 type ColumnName = (typeof defaultColumns)[number];
+type Layout = "columns" | "rows";
+/** Board preferences the user keeps across visits and sessions. */
+type BoardState = { filters?: Partial<Filters>; mode?: Mode; layout?: Layout; hideAll?: boolean; focus?: string | null; showLinked?: boolean };
 function readBoardState(key: string): BoardState {
   if (typeof window === "undefined") return {};
   try { return JSON.parse(window.localStorage.getItem(key) ?? "{}") as BoardState; } catch { return {}; }
@@ -39,10 +39,11 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
   /** Which column the board focuses on; `null` means "show every column". */
   const [focus, setFocus] = useState<string | null>(null);
   const [hideAll, setHideAll] = useState(false);
-  const [restored, setRestored] = useState(false);
+  // Members may optionally show linked people's tasks on the board; off by default, choice saved per account (localStorage below).
+  const [showLinked, setShowLinked] = useState(false);
   const [selection, setSelection] = useState<{ id: string; from: string } | null>(null);
-  const [confirming, setConfirming] = useState<{ source: { id: string; from: string }; to: string; anchor: string | null } | null>(null);
   const [target, setTarget] = useState<string | null>(null); const drag = useRef<{ id: string; from: string } | null>(null);
+  const [restored, setRestored] = useState(false);
   // Restoring persisted preferences after mount keeps server-rendered markup stable;
   // this is the documented SSR-safe way to hydrate state saved in localStorage.
   /* eslint-disable react-hooks/set-state-in-effect */
@@ -53,16 +54,19 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
     if (stored.layout === "rows") setLayout("rows");
     if (stored.focus) setFocus(stored.focus);
     if (stored.hideAll === true) setHideAll(true);
+    if (stored.showLinked === true) setShowLinked(true);
     setRestored(true);
   }, [storeKey]);
   /* eslint-enable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!restored) return;
-    try { window.localStorage.setItem(storeKey, JSON.stringify({ filters, mode, layout, hideAll, focus } satisfies BoardState)); } catch { /* Private mode or full storage; the board still works. */ }
-  }, [storeKey, restored, filters, mode, layout, hideAll, focus]);
-  // Every task on this board is either shared with its assignee or a personal draft of the signed-in member.
+    try { window.localStorage.setItem(storeKey, JSON.stringify({ filters, mode, layout, hideAll, focus, showLinked } satisfies BoardState)); } catch { /* Private mode or full storage; the board still works. */ }
+  }, [storeKey, restored, filters, mode, layout, hideAll, focus, showLinked]);
+  const linkedPeople = !isAdmin && Array.isArray(w.me.board.calendarFollow) ? w.me.board.calendarFollow.filter(id => id !== w.me.id) : [];
+  // Members see only their own assigned tasks and drafts by default; linked people's published
+  // tasks (already in the scoped payload) appear only when the member turns the option on.
   const visible = liveTasks(w.tasks)
-    .filter(task => taskSearch(task, filters.query, w)
+    .filter(task => (isAdmin || showLinked || related(w.me, task)) && taskSearch(task, filters.query, w)
     && (!filters.who || task.assignees.includes(filters.who)) && (!filters.status || task.status === filters.status)
     && (!filters.type || task.typeId === filters.type) && (!filters.priority || task.priority === filters.priority)
     && (!filters.tag || task.tagIds.includes(filters.tag))
@@ -77,8 +81,9 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
   // and every other member's column dims out, so shared tasks never look like they belong to someone else.
   const assigneeFocus = activeMode === "people" && filters.who ? filters.who : null;
   const hideAllColumn = hideAll || !!assigneeFocus;
+  const allLabel = isAdmin ? t("كل المهام", "All tasks") : t("مهامي", "My tasks");
   const columns: { id: string; label: string; person?: Person; status?: Status }[] = [
-    ...(!hideAllColumn ? [{ id: "all", label: isAdmin ? t("كل المهام", "All tasks") : t("مهامي", "My tasks") }] : []),
+    ...(!hideAllColumn ? [{ id: "all", label: allLabel }] : []),
     ...(activeMode === "people" ? w.people.filter(p => p.active).map(p => ({ id: p.id, label: p.name, person: p })) : statuses.map(s => ({ id: s, label: t(...statusLabels[s]), status:s }))),
   ];
   const focused = focus && columns.some(c => c.id === focus) ? focus : null;
@@ -88,17 +93,30 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
   const peopleOptions = w.people.filter(p => p.active || w.tasks.some(task => task.assignees.includes(p.id)));
   const set = (key: keyof Filters, value: string) => setFilters(f => ({ ...f, [key]: value }));
   const setWho = (value: string) => { set("who", value); if (activeMode === "people") setFocus(value || null); };
-  async function commitMove(section: string, anchor: string | null, source: { id: string; from: string }, task: Task) {
-    const ok = await run("drop", { ...source, revision: task.revision, mode: activeMode, to: section, beforeId: anchor }, t("تم تحديث اللوحة", "Board updated"));
-    if (ok) setSelection(null);
+  const [pendingMove, setPendingMove] = useState<{ source: { id: string; from: string }; to: string; beforeId: string | null } | null>(null);
+  const [moveBusy, setMoveBusy] = useState(false);
+  const personTone = (name: string) => ["#5d43ab", "#2061b7", "#118562", "#9b561d", "#a6406d"][Array.from(name).reduce((a, c) => a + c.charCodeAt(0), 0) % 5];
+  function destinationOf(to: string): { label: string; color: string; person?: Person } {
+    if (to === "all") return { label: allLabel, color: w.settings.accent || "#5948e9" };
+    if (activeMode === "people") { const person = w.people.find(x => x.id === to); return { label: person?.name ?? "", color: person ? personTone(person.name) : "#5948e9", person }; }
+    return { label: t(...statusLabels[to as Status]), color: statusColors[to as Status] ?? "#5948e9" };
   }
-  async function place(section: string, anchor: string | null, source: { id: string; from: string } | null) {
+  function requestPlace(section: string, anchor: string | null, source: { id: string; from: string } | null) {
     if (!source || activeMode === "table") return;
     const task = list.find(x => x.id === source.id); if (!task || anchor === task.id) return;
-    // Cross-column moves ask first: a card may have been dragged into the wrong column by accident.
-    if (source.from !== section) { setConfirming({ source, to: section, anchor }); return; }
-    await commitMove(section, anchor, source, task);
+    if (section === source.from && !anchor) return;
+    setPendingMove({ source, to: section, beforeId: anchor });
   }
+  async function confirmMove() {
+    if (!pendingMove) return;
+    const { source, to, beforeId } = pendingMove;
+    const task = list.find(x => x.id === source.id); if (!task) { setPendingMove(null); return; }
+    setMoveBusy(true);
+    const ok = await run("drop", { ...source, revision: task.revision, mode: activeMode, to, beforeId }, t("تم تحديث اللوحة", "Board updated"));
+    setMoveBusy(false);
+    if (ok) { setSelection(null); setPendingMove(null); }
+  }
+  const place = requestPlace;
   function onDrop(e: DragEvent, id: string, anchor: string | null) { e.preventDefault(); e.stopPropagation(); setTarget(null); const src = drag.current; drag.current = null; void place(id, anchor, src); }
   function canPlace(task: Task, id: string) { return id === "all" || (activeMode === "people" ? task.assignees.includes(id) || (!isShared(task) && canEdit(w.me,task)) : task.status === id || canProgress(w.me,task)); }
   const moving = selection && list.find(task => task.id === selection.id);
@@ -108,14 +126,12 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
     : ([{ id:"status", icon:PanelsTopLeft, label:t("حسب الحالة", "By status") }, { id:"table", icon:List, label:t("جدول", "Table") }] as const);
   const changeColumn = (id: string) => { setFocus(id); setFilterOpen(false); };
   const rowsMode = layout === "rows" && activeMode !== "table";
-  const confirmingTask = confirming ? list.find(x => x.id === confirming.source.id) : undefined;
-  const confirmingColumn = confirming ? columns.find(c => c.id === confirming.to) : undefined;
   return <div className="section-content">
     <PageTitle title={t("المهام", "Tasks")} subtitle={isAdmin ? t("نظّم العمل ووزّع المهام وتابع تقدّم فريقك.", "Organize work, assign tasks, and follow team progress.") : t("مهامك المسندة إليك ومهامك الخاصة، مرتّبة وواضحة.", "Your assigned tasks and your own drafts, clearly organized.")} extra={permitted(w.me,"create") && <Button variant="primary" onClick={() => newTask()}><Plus size={18}/>{t("مهمة جديدة", "New task")}</Button>}/>
     <section className="panel board-controls">
       <div className="board-toolbar"><div className="segmented" aria-label={t("طريقة العرض", "View mode")}>
         {viewModes.map(({id, icon:Icon,label}) => <button key={id} aria-pressed={activeMode === id} className={activeMode === id ? "active" : ""} onClick={() => { setMode(id); setFocus(null); setSelection(null); }}><Icon size={16}/>{label}</button>)}
-      </div><div className="board-toolbar-end">{isAdmin && <Button aria-pressed={filters.who === w.me.id} title={t("اعرض مهامك أنت فقط", "Show only your own tasks")} onClick={() => setWho(filters.who === w.me.id ? "" : w.me.id)}><UserRound size={16}/>{t("مهامي", "My tasks")}</Button>}<label className="inline-search"><Search size={17}/><input aria-label={t("بحث في المهام", "Search tasks")} value={filters.query} onChange={e => set("query",e.target.value)} placeholder={t("بحث في المهام…", "Search tasks…")}/></label><Button onClick={() => setFilterOpen(!filterOpen)} aria-expanded={filterOpen}><SlidersHorizontal size={16}/>{t("الفلاتر", "Filters")}{countFilters > 0 && <span className="tiny-count">{countFilters}</span>}</Button></div></div>
+      </div><div className="board-toolbar-end">{!isAdmin && linkedPeople.length > 0 && <Button aria-pressed={showLinked} title={t("إظهار مهام الأشخاص المرتبطين بك الذين حددتهم الإدارة، أو إخفاؤها. يبقى اختيارك محفوظاً حتى تغيّره.", "Show or hide tasks of people linked to you by your admin. Your choice stays saved until you change it.")} onClick={() => setShowLinked(v => !v)}><UserRound size={15} />{t("المرتبطون بي", "Linked people")}</Button>}{isAdmin && <Button aria-pressed={filters.who === w.me.id} title={t("اعرض مهامك أنت فقط", "Show only your own tasks")} onClick={() => setWho(filters.who === w.me.id ? "" : w.me.id)}><UserRound size={16}/>{t("مهامي", "My tasks")}</Button>}<label className="inline-search"><Search size={17}/><input aria-label={t("بحث في المهام", "Search tasks")} value={filters.query} onChange={e => set("query",e.target.value)} placeholder={t("بحث في المهام…", "Search tasks…")}/></label><Button onClick={() => setFilterOpen(!filterOpen)} aria-expanded={filterOpen}><SlidersHorizontal size={16}/>{t("الفلاتر", "Filters")}{countFilters > 0 && <span className="tiny-count">{countFilters}</span>}</Button></div></div>
       {filterOpen && <div className="filter-grid">
         <Field label={t("المسؤول", "Assignee")} hint={t("عند اختيار عضو يُعرض عموده وبطاقاته فقط.", "Picking a member shows only their column and cards.")}><select value={filters.who} onChange={e => setWho(e.target.value)}><option value="">{t("الجميع", "Everyone")}</option>{peopleOptions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
         <Field label={t("الحالة", "Status")}><select value={filters.status} onChange={e => set("status", e.target.value)}><option value="">{t("كل الحالات", "All statuses")}</option>{statuses.map(s => <option value={s} key={s}>{t(...statusLabels[s])}</option>)}</select></Field>
@@ -147,17 +163,14 @@ export default function TaskBoard({ seed = {} }: { seed?: Partial<Filters> }) {
       </div>
     </div>}
     {moving && <div className="move-bar"><span><strong>{moving.title}</strong> · {t("اختر عموداً للنقل أو موضعاً قبل إحدى البطاقات.", "Choose a column or place it before another card.")}</span><select aria-label={t("انقل إلى العمود", "Move to column")} value="" onChange={e => { if(e.target.value) void place(e.target.value,null,selection); }}><option value="">{t("انقل إلى…", "Move to…")}</option>{columns.filter(col => canPlace(moving,col.id)).map(col => <option key={col.id} value={col.id}>{col.label}</option>)}</select><IconButton icon={X} label={t("إلغاء النقل", "Cancel move")} onClick={() => setSelection(null)}/></div>}
-    {confirming && confirmingTask && confirmingColumn && <ConfirmDialog lang={lang} title={t("تأكيد نقل المهمة", "Confirm the move")}
-      message={t(`هل تريد نقل «${confirmingTask.title}» إلى «${confirmingColumn.label}»؟`, `Move “${confirmingTask.title}” to “${confirmingColumn.label}”?`)}
-      note={t("ربما نُقلت بالخطأ أثناء السحب؛ يمكنك التراجع الآن.", "It may have been dragged by accident; you can still cancel.")}
-      confirmLabel={t("نقل", "Move")}
-      onConfirm={() => { const pending = confirming; const task = confirmingTask; setConfirming(null); void commitMove(pending.to, pending.anchor, pending.source, task); }}
-      close={() => setConfirming(null)}/>}
+    {pendingMove && (() => { const task = list.find(x => x.id === pendingMove.source.id); const dest = destinationOf(pendingMove.to); const before = pendingMove.beforeId ? list.find(x => x.id === pendingMove.beforeId) : undefined; return task ? <Modal title={t("تأكيد نقل المهمة", "Confirm moving the task")} close={() => setPendingMove(null)} lang={lang}><div className="modal-body stack">
+      <p className="move-confirm-text">{t("نقل المهمة", "Move the task")} <strong>«{task.title}»</strong> {t("إلى", "to")} <span className="move-target" style={{ "--tone": dest.color } as CSSProperties}>{dest.person && <Avatar person={dest.person} size={20}/>}{dest.label}</span>{before && <>{t("ووضعها قبل", "and place it before")} <strong>«{before.title}»</strong></>}؟</p>
+      <p className="muted small">{t("سيتم إشعار المعنيين عند تغيير المسؤول أو الحالة حسب الصلاحيات.", "Related members will be notified if the assignee or status changes, as permitted.")}</p>
+    </div><footer className="modal-actions"><Button onClick={() => setPendingMove(null)}>{t("إلغاء", "Cancel")}</Button><Button variant="primary" busy={moveBusy} style={{ backgroundColor: dest.color, borderColor: dest.color } as CSSProperties} className="move-confirm-button" onClick={() => void confirmMove()}>{t("تأكيد النقل", "Confirm move")}</Button></footer></Modal> : null; })()}
     {activeMode === "table" ? <TaskTable tasks={list} /> : <>
       <div className="board-mobile-select"><Field label={t("العمود", "Column")}><select value={focused ?? "all"} onChange={e => setFocus(e.target.value === "all" ? null : e.target.value)}>{columns.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select></Field></div>
       <div className={rowsMode ? "kanban-rows" : "kanban"} aria-label={t("لوحة المهام", "Task board")}>
-        {shownColumns.map(col => {
-          const order = w.me.board[`${activeMode}:${col.id}`] ?? []; const ranks = new Map(order.map((id,i) => [id,i])); const pinned = new Set(w.me.pins);
+        {shownColumns.map(col => { const order = w.me.board[`${activeMode}:${col.id}`] ?? []; const ranks = new Map(order.map((id,i) => [id,i])); const pinned = new Set(w.me.pins);
           const items = list.filter(task => col.id === "all" || (activeMode === "people" ? task.assignees.includes(col.id) : task.status === col.id)).sort((a,b) => Number(pinned.has(b.id))-Number(pinned.has(a.id)) || (ranks.get(a.id) ?? 1e7)-(ranks.get(b.id) ?? 1e7));
           const draftCount = items.filter(task => !isShared(task)).length;
           const cardNode = (task: Task) => <div key={task.id} className={selection?.id === task.id && selection.from === col.id ? "card-selected" : ""} draggable onDragStart={e => { drag.current={id:task.id,from:col.id}; e.dataTransfer.effectAllowed="move"; e.dataTransfer.setData("text/plain",task.id); }} onDragEnd={() => { drag.current=null; setTarget(null); }} onDrop={e => onDrop(e,col.id,task.id)}>
@@ -178,16 +191,37 @@ export function TaskCard({ task, select, singlePerson }: { task: Task; select: (
   const { w, t, lang, openTask, editTask, run } = useWork(); const type = w.types.find(x => x.id === task.typeId); const late = isOverdue(task,w.today); const pinned = w.me.pins.includes(task.id);
   const editable = !task.deletedAt && canEdit(w.me, task); const draft = !isShared(task);
   const person = singlePerson ? w.people.find(p => p.id === singlePerson) : undefined;
-  return <article className={`task-card task-card-p-${task.priority} ${late ? "task-card-late" : ""} ${draft ? "task-card-draft" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) openTask(task.id); }} style={{ "--tone": type?.color ?? "var(--brand)" } as CSSProperties}>
+  const frame = { ...defaultCardFrame, ...w.settings.cardFrame, colors: { ...defaultCardFrame.colors, ...w.settings.cardFrame?.colors } };
+  const frameColor = late ? "#d63b4a" : frame.colors[task.priority] ?? type?.color ?? "var(--brand)";
+  const pillColor = frame.colors[task.priority] ?? type?.color ?? "var(--brand)";
+  const ring = 163.4; const pct = Math.min(100, Math.max(0, task.progress));
+  const assigneeNames = task.assignees.map(id => w.people.find(p => p.id === id)?.name).filter(Boolean).join("، ");
+  const showDue = task.status !== "completed" && !task.deletedAt && !task.archivedAt;
+  const daysLeft = dayDistance(w.today, task.dueDate); const pastDue = daysLeft < 0; const away = Math.abs(daysLeft);
+  const dueText = pastDue ? t(away === 1 ? "متأخرة بيوم واحد" : away === 2 ? "متأخرة بيومين" : `متأخرة بـ${away} أيام`, `${away} day${away > 1 ? "s" : ""} overdue`)
+    : daysLeft === 0 ? t("يُسلَّم اليوم", "Due today")
+    : t(away === 1 ? "بقي يوم واحد" : away === 2 ? "بقي يومان" : `بقي ${away} أيام`, `${away} day${away > 1 ? "s" : ""} left`);
+  const multiDay = !!task.startDate && task.startDate !== task.dueDate;
+  return <article className={`task-card ${late ? "task-card-late" : ""} ${draft ? "task-card-draft" : ""} ${task.status === "completed" ? "task-card-done" : ""}`} onClick={e => { if (!(e.target as HTMLElement).closest("button")) openTask(task.id); }} style={{ "--tone": type?.color ?? "var(--brand)", "--frame-color": frameColor, "--pill-color": pillColor, "--frame-width": `${frame.width}px`, "--card-title-size": `${frame.titleSize ?? 17}px` } as CSSProperties}>
+    <span className="card-priority-pill">{(task.priority === "urgent" || task.priority === "high") && <Flame size={12} />}{`${t("أهمية:", "Importance:")} ${t(priorityLabels[task.priority][0], priorityLabels[task.priority][1])}`}</span>
+    {showDue && <span className={`card-due-pill ${pastDue ? "due-late" : daysLeft === 0 ? "due-today" : ""}`} title={t("الوقت المتبقي حتى التسليم", "Time remaining until delivery")}><Hourglass size={12} />{dueText}</span>}
     <header><div>{type && <TaxPill item={type} lang={lang}/>}<PinMark pinned={pinned}/>{draft && <span className="draft-pill" title={t("خاصة بك ولم تُوزّع بعد", "Private to you, not shared yet")}><EyeOff size={12}/>{t("خاصة", "Private")}</span>}</div><div>{editable && <IconButton size={14} icon={Pencil} label={t("تعديل المهمة", "Edit task")} onClick={() => editTask(task)}/>}{(w.me.role === "admin" || related(w.me,task)) && <IconButton size={14} icon={Pin} className={pinned ? "is-pinned" : ""} label={pinned ? t("إزالة التثبيت", "Unpin") : t("تثبيت شخصي", "Pin for me")} onClick={() => void run("pin",{id:task.id},false)}/>}<IconButton icon={GripVertical} className="card-grip" size={15} label={t("نقل أو ترتيب", "Move or reorder")} onClick={select}/></div></header>
-    <button className="card-title" onClick={() => openTask(task.id)}>{task.title}</button>
-    <div className="card-status"><StatusPill state={task.status} lang={lang}/><PriorityPill priority={task.priority} lang={lang}/></div>
-    <div className="card-progress"><Progress value={task.progress} show label={t("نسبة الإنجاز", "Task progress")}/></div>
+    <div className="card-main">
+      <button className="card-title" onClick={() => openTask(task.id)}>{task.title}</button>
+      <span className="card-ring" title={t("نسبة الإنجاز", "Task progress")}><svg viewBox="0 0 64 64" aria-hidden="true"><circle className="ring-track" cx="32" cy="32" r="26" /><circle className="ring-value" cx="32" cy="32" r="26" strokeDasharray={ring} strokeDashoffset={ring - ring * pct / 100} /></svg><b>{task.progress}%</b></span>
+    </div>
     {task.tagIds.length > 0 && <div className="tag-list">{w.tags.filter(x => task.tagIds.includes(x.id)).slice(0,4).map(x => <TaxPill item={x} key={x.id} lang={lang}/>)}{task.tagIds.length > 4 && <span className="muted">+{task.tagIds.length-4}</span>}</div>}
-    <div className="card-bottom">{person ? <span className="person-pill"><Avatar person={person} size={26}/>{person.name}</span> : <AvatarGroup ids={task.assignees} people={w.people}/>}<span className="card-date"><DateInline date={task.dueDate} lang={lang} overdue={late}/>{late && <small>{t("متأخرة", "Overdue")}</small>}</span></div>
-    <div className="card-counts"><span className="card-time" title={t("وقت تنفيذ المهمة", "Task execution time")}><Clock3 size={13}/><bdi dir={lang === "ar" ? "rtl" : "ltr"}>{duration(task.seconds, lang)}</bdi></span>{task.subCount > 0 && <span><ListTodo size={13}/><bdi>{task.subDone}/{task.subCount}</bdi></span>}{task.commentCount > 0 && <span><MessageSquare size={13}/>{task.commentCount}</span>}</div>
+    <div className="card-meta">
+      {(person || task.assignees.length > 0) && <div className="card-person">{person ? <span className="person-pill"><Avatar person={person} size={26}/>{person.name}</span> : <><span className="card-person-label">{t("المسؤول:", "Assignee:")}</span><AvatarGroup ids={task.assignees} people={w.people}/>{assigneeNames && <span className="card-person-names" title={assigneeNames}>{assigneeNames}</span>}</>}</div>}
+      <div className="card-dates">{multiDay && task.startDate && <><span>{t("من:", "From:")} <DateInline date={task.startDate} lang={lang}/></span><span aria-hidden="true">·</span></>}<span>{multiDay ? <>{t("إلى:", "To:")} <DateInline date={task.dueDate} lang={lang} overdue={late}/></> : <>{t("التسليم:", "Due:")} <DateInline date={task.dueDate} lang={lang} overdue={late}/></>}</span></div>
+    </div>
+    <div className="card-bottom">
+      <span className="card-time"><span title={t("وقت تنفيذ المهمة", "Task execution time")}><Clock3 size={13}/><bdi dir={lang === "ar" ? "rtl" : "ltr"}>{duration(task.seconds, lang)}</bdi></span>{task.subCount > 0 && <span><ListTodo size={13}/><bdi>{task.subDone}/{task.subCount}</bdi></span>}{task.commentCount > 0 && <span><MessageSquare size={13}/>{task.commentCount}</span>}</span>
+      <StatusPill state={task.status} lang={lang}/>
+    </div>
   </article>;
 }
+
 export function TaskTable({ tasks, trash = false }: { tasks: Task[]; trash?: boolean }) {
   const { w, lang, t, openTask, run } = useWork(); const [sort, setSort] = useState<{key:ColumnName; desc:boolean} | null>(null);
   const [customize, setCustomize] = useState(false); const dragging = useRef<ColumnName | null>(null);

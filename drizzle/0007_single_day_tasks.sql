@@ -1,0 +1,1 @@
+UPDATE "roboo_tasks" SET "start_date" = NULL WHERE "start_date" IS NOT NULL AND "start_date" < "due_date" AND "start_date" = ("created_at" AT TIME ZONE COALESCE((SELECT "tz" FROM (SELECT "data"->>'timezone' AS "tz" FROM "roboo_settings" WHERE "id" = 1) AS "s" JOIN "pg_timezone_names" AS "n" ON "n"."name" = "s"."tz" LIMIT 1), 'Asia/Amman'))::date;

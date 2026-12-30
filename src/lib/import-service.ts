@@ -29,7 +29,7 @@ export async function importTasks(tx: Tx, actor: Actor, config: Settings, input:
     if (labelIds.some(x => !x)) errors.add("tags");
     if (!type) errors.add("type");
     const parsed = taskDraft.safeParse({ title: row.title ?? "", typeId: type,
-      status, priority, startDate: null, dueDate: row.dueDate?.trim(), progress: Number(row.progress?.replace(/%$/, "") || 0),
+      status, priority, startDate: null, dueDate: row.dueDate?.trim(), extraDays: [], progress: Number(row.progress?.replace(/%$/, "") || 0),
       tagIds: [...new Set(labelIds.filter(Boolean))], subtasks: [],
     });
     if (!parsed.success) parsed.error.issues.forEach(issue => errors.add(String(issue.path[0] || "title").replace(/^typeId$/, "type").replace(/^tagIds$/, "tags")));

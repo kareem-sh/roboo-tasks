@@ -43,8 +43,7 @@ export default function Reports() {
   const effectiveMemberId = activeMember?.id ?? w.me.id;
 
   const tasks = w.tasks.filter(x =>
-    !x.deletedAt
-    && !x.archivedAt
+    !x.deletedAt && !x.archivedAt
     && (mode === "team" || x.assignees.includes(effectiveMemberId))
     && (!f.from || x.dueDate >= f.from)
     && (!f.to || x.dueDate <= f.to)

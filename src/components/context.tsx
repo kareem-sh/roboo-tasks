@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 import type { Lang, Task, TaskDraft, TeamEvent, Workspace } from "@/lib/model";
 
-export type Section = "dashboard" | "tasks" | "calendar" | "reports" | "team" | "trash" | "archive" | "settings" | "notifications";
+export type Section = "dashboard" | "tasks" | "calendar" | "schedule" | "reports" | "team" | "trash" | "archive" | "settings" | "notifications";
 export type Filters = { query: string; who: string; status: string; type: string; priority: string; tag: string; start: string; due: string; addedFrom: string; addedTo: string; dueWithin: string; flag: string };
 export const blankFilters: Filters = { query: "", who: "", status: "", type: "", priority: "", tag: "", start: "", due: "", addedFrom: "", addedTo: "", dueWithin: "", flag: "" };
 export type Translate = (ar: string, en: string) => string;
@@ -35,7 +35,7 @@ export async function api<T>(path: string, lang: Lang, options?: RequestInit): P
 export function requestAction<T>(lang: Lang, action: string, input: unknown = {}) {
   return api<T>("/api/workspace", lang, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, input }) });
 }
-export async function uploadFiles(lang: Lang, scope: "task" | "comment" | "avatar" | "logo", files: File[], values: { taskId?: string; userId?: string; text?: string } = {}) {
+export async function uploadFiles(lang: Lang, scope: "task" | "comment" | "avatar" | "logo" | "schedule", files: File[], values: { taskId?: string; userId?: string; placeId?: string; text?: string } = {}) {
   const data = new FormData(); data.set("scope", scope); files.forEach(f => data.append("files", f));
   for (const [key, value] of Object.entries(values)) if (value !== undefined) data.set(key, value);
   return api<{ ok?: boolean; url?: string }>("/api/files", lang, { method: "POST", body: data });

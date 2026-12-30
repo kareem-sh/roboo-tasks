@@ -12,7 +12,7 @@ export const assetKinds = pgEnum("roboo_asset_kind", ["task", "avatar", "logo"])
 
 export const settings = pgTable("roboo_settings", { id: integer("id").primaryKey().default(1), data: jsonb("data").$type<Settings>().notNull().default(defaultSettings) });
 export const users = pgTable("roboo_users", {
-  id: uuid("id").primaryKey().defaultRandom(), username: text("username").notNull().unique(), name: text("name").notNull(), title: text("title").notNull().default(""),
+  id: uuid("id").primaryKey().defaultRandom(), username: text("username").notNull().unique(), email: text("email").unique(), name: text("name").notNull(), title: text("title").notNull().default(""),
   bio: text("bio").notNull().default(""), avatar: text("avatar"), password: text("password").notNull(), role: roles("role").notNull().default("member"),
   primary: boolean("is_primary").notNull().default(false), active: boolean("active").notNull().default(true), deletedAt: when("deleted_at"),
   permissions: jsonb("permissions").$type<Permissions>().notNull().default(memberPermissions), prefs: jsonb("prefs").$type<Prefs>().notNull().default(defaultPrefs),
@@ -20,6 +20,9 @@ export const users = pgTable("roboo_users", {
 });
 export const sessions = pgTable("roboo_sessions", {
   token: text("token").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), expires: timestamp("expires", { withTimezone: true }).notNull(),
+}, t => [index().on(t.userId), index().on(t.expires)]);
+export const passwordResets = pgTable("roboo_password_resets", {
+  tokenHash: text("token_hash").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), expires: timestamp("expires", { withTimezone: true }).notNull(), createdAt: now("created_at"),
 }, t => [index().on(t.userId), index().on(t.expires)]);
 export const loginAttempts = pgTable("roboo_login_attempts", { key: text("key").primaryKey(), count: integer("count").notNull(), since: now("since") });
 export const types = pgTable("roboo_task_types", { id: uuid("id").primaryKey().defaultRandom(), name: text("name").notNull().unique(), nameEn: text("name_en").notNull().default(""), color: text("color").notNull() });
@@ -33,7 +36,7 @@ export const tasks = pgTable("roboo_tasks", {
   id: uuid("id").primaryKey().defaultRandom(), title: text("title").notNull(),
   typeId: uuid("type_id").notNull().references(() => types.id), status: states("status").notNull().default("new"), priority: urgency("priority").notNull().default("medium"),
   creatorId: uuid("creator_id").references(() => users.id, { onDelete: "set null" }),
-  startDate: date("start_date"), dueDate: date("due_date").notNull(), progress: integer("progress").notNull().default(0), projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+  startDate: date("start_date"), dueDate: date("due_date").notNull(), extraDays: jsonb("extra_days").$type<string[]>().notNull().default([]), progress: integer("progress").notNull().default(0), projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
   publishedAt: when("published_at"), deletedAt: when("deleted_at"), completedAt: when("completed_at"), archivedAt: when("archived_at"),
   createdAt: now("created_at"), updatedAt: now("updated_at"), revision: integer("revision").notNull().default(1),
 }, t => [index().on(t.dueDate, t.status), index().on(t.creatorId), index().on(t.projectId), index().on(t.typeId), index().on(t.deletedAt), index().on(t.publishedAt), index().on(t.archivedAt)]);
@@ -62,11 +65,28 @@ export const timeEntries = pgTable("roboo_time_entries", {
   seconds: integer("seconds").notNull().default(0), startedAt: when("started_at"), createdAt: now("created_at"),
 }, t => [index().on(t.taskId), uniqueIndex().on(t.userId).where(sql`${t.startedAt} IS NOT NULL`)]);
 export const events = pgTable("roboo_events", {
-  id: uuid("id").primaryKey().defaultRandom(), title: text("title").notNull(), date: date("date").notNull(), time: text("time").notNull(), location: text("location").notNull().default(""),
+  id: uuid("id").primaryKey().defaultRandom(), title: text("title").notNull(), date: date("date").notNull(), endDate: date("end_date"), extraDays: jsonb("extra_days").$type<string[]>().notNull().default([]), time: text("time").notNull(), location: text("location").notNull().default(""),
   description: text("description").notNull().default(""), participants: jsonb("participants").$type<string[]>().notNull().default([]),
   typeId: uuid("type_id").references(() => types.id, { onDelete: "set null" }), projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
   creatorId: uuid("creator_id").references(() => users.id, { onDelete: "set null" }), color: text("color").notNull(), createdAt: now("created_at"),
 }, t => [index().on(t.date)]);
+/** Trainer-distribution tabs (schools, centres, and admin-created tabs such as universities). Days: 0=Sunday … 6=Saturday. */
+export const scheduleGroups = pgTable("roboo_schedule_groups", {
+  id: uuid("id").primaryKey().defaultRandom(), name: text("name").notNull().unique(), days: jsonb("days").$type<number[]>().notNull().default([]), sort: integer("sort").notNull().default(0), createdAt: now("created_at"),
+});
+export const schedulePlaces = pgTable("roboo_schedule_places", {
+  id: uuid("id").primaryKey().defaultRandom(), groupId: uuid("group_id").notNull().references(() => scheduleGroups.id, { onDelete: "cascade" }),
+  name: text("name").notNull(), logo: text("logo"), sort: integer("sort").notNull().default(0), createdAt: now("created_at"),
+}, t => [index().on(t.groupId, t.sort), uniqueIndex().on(t.groupId, t.name)]);
+/** One shared trainer dictionary so renaming a trainer updates every cell at once. */
+export const scheduleTrainers = pgTable("roboo_schedule_trainers", {
+  id: uuid("id").primaryKey().defaultRandom(), name: text("name").notNull().unique(), createdAt: now("created_at"),
+});
+export const scheduleAssignments = pgTable("roboo_schedule_assignments", {
+  id: uuid("id").primaryKey().defaultRandom(), placeId: uuid("place_id").notNull().references(() => schedulePlaces.id, { onDelete: "cascade" }),
+  day: integer("day").notNull(), classes: text("classes").notNull().default(""), curriculum: text("curriculum").notNull().default(""), trainerIds: jsonb("trainer_ids").$type<string[]>().notNull().default([]),
+  sort: integer("sort").notNull().default(0), createdAt: now("created_at"),
+}, t => [index().on(t.placeId, t.day, t.sort)]);
 export const notices = pgTable("roboo_notices", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   kind: text("kind").$type<NoticeKind>().notNull(), label: text("label").notNull(), href: text("href").notNull(), dedupe: text("dedupe").notNull(), createdAt: now("created_at"),

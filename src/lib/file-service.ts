@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { assets, settings, users } from "@/db/schema";
 import { adminOnly } from "./admin-service";
+import { setScheduleLogo } from "./schedule-service";
 import { getSettings, type Actor } from "./auth";
 import { loadTask } from "./data";
 import { AppError, deny, notFound } from "./http";
@@ -47,6 +48,16 @@ export async function attach(actor: Actor, taskId: string, files: FileRow[], com
     const row = comment === undefined ? null : await addComment(tx, actor, config, task.id, comment);
     await tx.insert(assets).values(files.map(file => ({ ...file, kind: "task" as const, taskId, commentId: row?.id, uploaderId: actor.id })));
     return { ok: true };
+  });
+}
+/** Uploads a place logo: stored as a shared logo asset and linked from the schedule place. */
+export async function setScheduleImage(actor: Actor, file: FileRow, placeId: string) {
+  adminOnly(actor);
+  return db.transaction(async tx => {
+    const [created] = await tx.insert(assets).values({ ...file, kind: "logo" as const, uploaderId: actor.id }).returning({ id: assets.id });
+    const url = `/api/files/${created.id}`;
+    await setScheduleLogo(tx, actor, placeId, url);
+    return { url };
   });
 }
 export async function setImage(actor: Actor, scope: "avatar" | "logo", file: FileRow, targetId?: string) {

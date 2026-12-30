@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode } from "react";
-import { Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, CircleAlert, Clock3, CodeXml, Eye, EyeOff, Folder, ListChecks, LoaderCircle, NotebookPen, PanelsTopLeft, PenTool, Pin, X, type LucideIcon } from "lucide-react";
+import { Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, CircleAlert, Clock3, CodeXml, Eye, EyeOff, Folder, ListChecks, LoaderCircle, NotebookPen, PanelsTopLeft, PenTool, Pin, Plus, X, type LucideIcon } from "lucide-react";
 import { priorityLabels, statusLabels, type Lang, type Person, type Priority, type Status, type Taxon } from "@/lib/model";
 
 export function Button({ children, variant = "secondary", className = "", busy, disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger"; busy?: boolean }) {
@@ -61,13 +61,6 @@ export function Modal({ title, subtitle, close, children, drawer = false, wide =
 export function FooterActions({ lang, close, busy, label }: { lang: Lang; close: () => void; busy?: boolean; label?: string }) {
   return <footer className="modal-actions"><Button variant="secondary" onClick={close}>{lang === "ar" ? "إلغاء" : "Cancel"}</Button><Button variant="primary" type="submit" busy={busy}>{label ?? (lang === "ar" ? "حفظ التغييرات" : "Save changes")}</Button></footer>;
 }
-/** Small confirmation dialog for actions that are easy to trigger by accident, like dragging a card to another column. */
-export function ConfirmDialog({ title, message, note, lang, busy = false, confirmLabel, onConfirm, close }: { title: string; message: string; note?: string; lang: Lang; busy?: boolean; confirmLabel?: string; onConfirm: () => void; close: () => void }) {
-  return <Modal title={title} close={close} lang={lang}><form onSubmit={e => { e.preventDefault(); onConfirm(); }}>
-    <div className="modal-body stack"><p className="description">{message}</p>{note && <p className="muted small">{note}</p>}</div>
-    <FooterActions lang={lang} close={close} busy={busy} label={confirmLabel ?? (lang === "ar" ? "تأكيد" : "Confirm")}/>
-  </form></Modal>;
-}
 export function Spinner({ text }: { text?: string }) { return <div className="spinner"><LoaderCircle size={21} className="spin"/>{text && <span>{text}</span>}</div>; }
 export function StatusPill({ state, lang }: { state: Status; lang: Lang }) { return <span className={`pill status-${state}`}><i/>{statusLabels[state][lang === "ar" ? 0 : 1]}</span>; }
 export function PriorityPill({ priority, lang }: { priority: Priority; lang: Lang }) { const Icon = priority === "urgent" ? CircleAlert : priority === "high" ? ArrowUp : priority === "low" ? ArrowDown : null;
@@ -84,10 +77,21 @@ export function Progress({ value, color, show = false, label }: { value: number;
 export function fmtDay(value: string, lang: Lang, mode: "short" | "full" | "month" | "day" | "long" = "short") {
   const date = new Date(`${value.slice(0, 10)}T12:00:00Z`); if (!Number.isFinite(date.getTime())) return "—";
   const options: Intl.DateTimeFormatOptions = mode === "full" ? { weekday: "long", day: "numeric", month: "long", year: "numeric" } : mode === "month" ? { month: "long", year: "numeric" } : mode === "day" ? { month: "short" } : mode === "long" ? { day: "numeric", month: "long" } : { day: "numeric", month: "short" };
-  return new Intl.DateTimeFormat(lang === "ar" ? "ar-SA-u-ca-gregory-nu-latn" : "en-GB", { ...options, timeZone: "UTC" }).format(date);
+  const monthNumber = date.getUTCMonth() + 1;
+  const parts = new Intl.DateTimeFormat(lang === "ar" ? "ar-SA-u-ca-gregory-nu-latn" : "en-GB", { ...options, timeZone: "UTC" }).formatToParts(date);
+  // Show the month number right after the month name everywhere, e.g. "5 ديسمبر (12)".
+  let out = "";
+  for (const part of parts) { out += part.value; if (part.type === "month") out += ` (${monthNumber})`; }
+  return out;
 }
+export function monthNumberOf(value: string) { const m = Number(value.slice(5, 7)); return Number.isFinite(m) && m >= 1 && m <= 12 ? m : null; }
 export function fmtTime(value: string, lang: Lang, zone: string) {
-  return new Intl.DateTimeFormat(lang === "ar" ? "ar-SA-u-ca-gregory-nu-latn" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone }).format(new Date(value));
+  const date = new Date(value);
+  const parts = new Intl.DateTimeFormat(lang === "ar" ? "ar-SA-u-ca-gregory-nu-latn" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone }).formatToParts(date);
+  const monthNumber = new Intl.DateTimeFormat("en-CA", { month: "numeric", timeZone: zone }).formatToParts(date).find(x => x.type === "month")?.value ?? "";
+  let out = "";
+  for (const part of parts) { out += part.value; if (part.type === "month") out += ` (${monthNumber})`; }
+  return out;
 }
 export function splitSeconds(totalSeconds: number) {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -112,6 +116,13 @@ export function duration(seconds: number, lang: Lang, precise = false) {
 }
 export function FileInput({ label, note, files, setFiles, accept = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.xlsx,.docx,.pptx,.zip,.txt,.csv", multiple = true }: { label: string; note?: string; files: File[]; setFiles: (files: File[]) => void; accept?: string; multiple?: boolean }) {
   return <div className="file-control"><label className="file-zone"><input type="file" accept={accept} multiple={multiple} onChange={e => setFiles(Array.from(e.target.files ?? []))}/><Archive size={17}/><span>{label}</span>{note && <small>{note}</small>}</label>{!!files.length && <div className="file-chips">{files.map((file, i) => <span key={`${file.name}-${i}`}>{file.name}<button type="button" aria-label="Remove file" onClick={() => setFiles(files.filter((_, index) => index !== i))}><X size={13}/></button></span>)}</div>}</div>;
+}
+/** Pick specific calendar days (e.g. the 14th, 15th and 28th), shown as removable chips. */
+export function DayPicker({ label, hint, addLabel, removeLabel, lang, value, onChange }: { label: string; hint?: string; addLabel: string; removeLabel: string; lang: Lang; value: string[]; onChange: (days: string[]) => void }) {
+  const [pending, setPending] = useState("");
+  const add = () => { if (pending && !value.includes(pending)) onChange([...value, pending].sort()); setPending(""); };
+  return <Field label={label} hint={hint}><span className="day-picker-row"><input type="date" value={pending} onChange={e => setPending(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); add(); } }} /><Button disabled={!pending || value.includes(pending)} onClick={add}><Plus size={14} />{addLabel}</Button></span>
+    {value.length > 0 && <span className="day-chip-row">{value.map(d => <span key={d} className="day-chip">{fmtDay(d, lang)}<button type="button" aria-label={removeLabel} onClick={() => onChange(value.filter(x => x !== d))}><X size={12} /></button></span>)}</span>}</Field>;
 }
 export function DateInline({ date, lang, overdue = false }: { date: string; lang: Lang; overdue?: boolean }) { return <span className={`date-inline ${overdue ? "date-late" : ""}`}><CalendarDays size={14}/>{fmtDay(date, lang)}</span>; }
 export function PinMark({ pinned }: { pinned: boolean }) { return pinned && <Pin className="pinned-mark" size={13}/>; }
